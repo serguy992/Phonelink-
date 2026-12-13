@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     private bool _loadingSettings;
     private bool _dark = true;
     private bool _allowClose;
-    private bool _gameModeChangeGuard;
+    private bool _gameModeChangeGuard;\n    private readonly List<Process> _appWindowProcesses = new();
 
     public MainWindow()
     {
@@ -100,6 +100,32 @@ public partial class MainWindow : Window
         {
             try { p.Kill(true); } catch { }
             throw new TimeoutException("ADB не ответил за 5 секунд. Попробуйте обновить список устройств.");
+        }
+        Task.WaitAll(stdout, stderr);
+        if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout.Result))
+            throw new InvalidOperationException(stderr.Result);
+        return stdout.Result;
+    }
+
+
+    private static string RunCapture(string exe, IReadOnlyList<string> args)
+    {
+        using var p = new Process();
+        p.StartInfo = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) p.StartInfo.ArgumentList.Add(arg);
+        p.Start();
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(10000))
+        {
+            try { p.Kill(true); } catch { }
+            throw new TimeoutException("ADB не ответил за 10 секунд.");
         }
         Task.WaitAll(stdout, stderr);
         if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout.Result))
@@ -277,7 +303,143 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
+
+    private void GameModeCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings || _gameModeChangeGuard) return;
+        _gameModeChangeGuard = true;
+        try { SaveSettings(); }
+        finally { _gameModeChangeGuard = false; }
+    }
+
+    private async void LoadApps_Click(object sender, RoutedEventArgs e)
+    {
+        if (DeviceBox.SelectedItem is not string serial)
+        {
+            AppsStatus.Text = "Сначала подключите телефон через USB.";
+            return;
+        }
+
+        AppsStatus.Text = "Получаем список приложений…";
+        try
+        {
+            var output = await Task.Run(() => RunCapture(AdbPath,
+                new[] { "-s", serial, "shell", "pm", "list", "packages", "-3" }));
+            var apps = output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("package:", StringComparison.Ordinal))
+                .Select(line => line["package:".Length..].Trim())
+                .Where(package => package.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(package => package, StringComparer.OrdinalIgnoreCase)
+                .Select(package => new AppEntry(package, package))
+                .ToList();
+
+            AppsList.ItemsSource = apps;
+            AppsStatus.Text = apps.Count == 0
+                ? "Сторонние приложения не найдены."
+                : $"Найдено приложений: {apps.Count}. Щёлкните правой кнопкой по приложению.";
+        }
+        catch (Exception ex)
+        {
+            AppsStatus.Text = "Не удалось получить список: " + ex.Message;
+        }
+    }
+
+    private void AppsList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var point = e.GetPosition(AppsList);
+        var hit = AppsList.InputHitTest(point) as DependencyObject;
+        while (hit != null && hit is not ListBoxItem)
+            hit = VisualTreeHelper.GetParent(hit);
+        if (hit is ListBoxItem item)
+            AppsList.SelectedItem = item.DataContext;
+        else
+            e.Handled = true;
+    }
+
+    private void OpenAppWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (AppsList.SelectedItem is not AppEntry app)
+        {
+            AppsStatus.Text = "Сначала выберите приложение.";
+            return;
+        }
+        if (DeviceBox.SelectedItem is not string serial)
+        {
+            AppsStatus.Text = "Телефон не подключён.";
+            return;
+        }
+        if (!File.Exists(ScrcpyPath))
+        {
+            AppsStatus.Text = "Не найдены файлы scrcpy.";
+            return;
+        }
+
+        try
+        {
+            var process = new Process
+            {
+                StartInfo = new ProcessStartInfo(ScrcpyPath)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(ScrcpyPath)!,
+                    UseShellExecute = false,
+                    CreateNoWindow = false
+                }
+            };
+            foreach (var arg in new[]
+            {
+                "-s", serial,
+                "--new-display=1280x800",
+                "--start-app=" + app.PackageName,
+                "--no-vd-destroy-content",
+                "--window-title=Phone Link — " + app.DisplayName,
+                "--video-bit-rate=8M"
+            })
+                process.StartInfo.ArgumentList.Add(arg);
+
+            process.EnableRaisingEvents = true;
+            process.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
+            {
+                _appWindowProcesses.Remove(process);
+                process.Dispose();
+            });
+            process.Start();
+            _appWindowProcesses.Add(process);
+            AppsStatus.Text = $"Открываем отдельное окно: {app.DisplayName}";
+        }
+        catch (Exception ex)
+        {
+            AppsStatus.Text = "Не удалось открыть приложение: " + ex.Message;
+        }
+    }
+
+    private async Task StopAppWindowsAsync()
+    {
+        var processes = _appWindowProcesses.ToArray();
+        _appWindowProcesses.Clear();
+        foreach (var process in processes)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.CloseMainWindow();
+                    try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
+                    catch (TimeoutException)
+                    {
+                        if (!process.HasExited) process.Kill(entireProcessTree: true);
+                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                    }
+                }
+            }
+            catch { try { if (!process.HasExited) process.Kill(true); } catch { } }
+            finally { process.Dispose(); }
+        }
+    }
+
+    private sealed record AppEntry(string PackageName, string DisplayName);
+\n    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
 
     private void Theme_Click(object sender, RoutedEventArgs e)
     {
