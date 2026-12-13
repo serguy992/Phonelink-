@@ -19,7 +19,8 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _stopLock = new(1, 1);
     private bool _loadingSettings;
     private bool _dark = true;
-    private bool _allowClose;\n    private bool _gameModeChangeGuard;
+    private bool _allowClose;
+    private bool _gameModeChangeGuard;
 
     public MainWindow()
     {
@@ -330,7 +331,8 @@ public partial class MainWindow : Window
             BitrateBox.Text = s.Bitrate;
             AudioCheck.IsChecked = s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
-            GamepadCheck.IsChecked = s.Gamepad;\n            GameModeCheck.IsChecked = s.GameMode;
+            GamepadCheck.IsChecked = s.Gamepad;
+            GameModeCheck.IsChecked = s.GameMode;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
             _dark = s.Dark;
             ApplyTheme();
