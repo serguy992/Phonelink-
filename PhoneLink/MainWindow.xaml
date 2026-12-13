@@ -57,9 +57,6 @@
                 <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                     <StackPanel>
                         <TextBlock Text="КАЧЕСТВО ТРАНСЛЯЦИИ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,12"/>
-                        <TextBlock Text="Размер окна трансляции" Margin="0,0,0,4"/>
-                        <ComboBox x:Name="WindowSizeBox" Height="34" Margin="0,0,0,12" SelectionChanged="WindowSizeBox_SelectionChanged"/>
-                        <TextBlock Text="Размер влияет только на окно компьютера, а не на разрешение видеопотока." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
                         <TextBlock Text="Профиль"/>
                         <ComboBox x:Name="ProfileBox" Height="34" Margin="0,5,0,12" SelectionChanged="ProfileBox_SelectionChanged"/>
                         <Grid>
