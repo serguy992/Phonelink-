@@ -11,16 +11,40 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
+import ernest.ascrcpy.adb.AdbClient
+import ernest.ascrcpy.adb.DefaultAdbClient
+import ernest.ascrcpy.adb.transport.UsbAdbTransport
+import ernest.ascrcpy.scrcpy.ScrcpyClient
+import ernest.ascrcpy.scrcpy.ScrcpyConfig
+import ernest.ascrcpy.scrcpy.ScrcpyState
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
-    private lateinit var details: TextView
-    private val usbManager by lazy { getSystemService(USB_SERVICE) as UsbManager }
-    private var adbConnection: android.hardware.usb.UsbDeviceConnection? = null
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var usbManager: UsbManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val connecting = AtomicBoolean(false)
+    private var adbClient: AdbClient? = null
+    private var scrcpyClient: ScrcpyClient? = null
+    private var connectedDevice: UsbDevice? = null
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
 
     private val permissionReceiver = object : BroadcastReceiver() {
@@ -33,14 +57,11 @@ class MainActivity : Activity() {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
             }
             if (device == null) {
-                refreshUsb()
-                return
-            }
-            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                connectAdbInterface(device)
+                showStatus("USB-устройство не определено")
+            } else if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                connectAndMirror(device)
             } else {
-                status.text = "USB-доступ не разрешён"
-                details.text = "Разреши PhoneLink TV доступ к подключённому телефону и повтори подключение."
+                showStatus("Нет разрешения на USB-доступ. Разреши доступ и повтори подключение.")
             }
         }
     }
@@ -48,6 +69,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         buildScreen()
         val filter = IntentFilter(permissionAction)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -56,96 +78,172 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             registerReceiver(permissionReceiver, filter)
         }
-        refreshUsb()
+        showStatus("Подключи Realme C63 по USB и нажми «Подключить»")
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::details.isInitialized) refreshUsb()
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        showStatus("Экран готов. Можно подключать телефон.")
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        stopMirroring()
     }
 
     override fun onDestroy() {
         try { unregisterReceiver(permissionReceiver) } catch (_: IllegalArgumentException) { }
-        adbConnection?.close()
-        adbConnection = null
+        stopMirroring()
+        scope.cancel()
         super.onDestroy()
     }
 
     private fun buildScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(36, 24, 36, 24)
+            setPadding(20, 12, 20, 12)
             setBackgroundColor(0xFF101827.toInt())
         }
         val title = TextView(this).apply {
             text = "PhoneLink TV"
-            textSize = 32f
-            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 25f
             gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
         }
         status = TextView(this).apply {
-            textSize = 20f
+            textSize = 15f
+            gravity = Gravity.CENTER
             setTextColor(0xFF8EE6B1.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 16)
+            setPadding(8, 8, 8, 8)
         }
-        details = TextView(this).apply {
-            textSize = 16f
-            setTextColor(0xFFD4DCE8.toInt())
-            gravity = Gravity.CENTER
+        surfaceView = SurfaceView(this).apply {
+            setBackgroundColor(0xFF000000.toInt())
+            holder.addCallback(this@MainActivity)
+            isFocusable = false
         }
-        val refresh = TextView(this).apply {
-            text = "Проверить USB / запросить доступ"
-            textSize = 18f
-            gravity = Gravity.CENTER
-            setTextColor(0xFFFFFFFF.toInt())
-            setPadding(24, 18, 24, 18)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            setBackgroundColor(0xFF26364D.toInt())
-            setOnClickListener { refreshUsb() }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(makeButton("Подключить") { findAndConnect() })
+            addView(makeButton("Остановить") { stopMirroring(); showStatus("Трансляция остановлена") })
         }
-        root.addView(title)
+        val remote = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(makeButton("◀") { sendKey(KeyEvent.KEYCODE_DPAD_LEFT) })
+            addView(makeButton("▲") { sendKey(KeyEvent.KEYCODE_DPAD_UP) })
+            addView(makeButton("▼") { sendKey(KeyEvent.KEYCODE_DPAD_DOWN) })
+            addView(makeButton("▶") { sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) })
+            addView(makeButton("OK") { sendKey(KeyEvent.KEYCODE_DPAD_CENTER) })
+            addView(makeButton("Назад") { sendKey(KeyEvent.KEYCODE_BACK) })
+            addView(makeButton("Домой") { sendKey(KeyEvent.KEYCODE_HOME) })
+        }
+        root.addView(top)
         root.addView(status)
-        root.addView(details)
-        root.addView(refresh)
-        setContentView(ScrollView(this).apply { addView(root) })
-        refresh.requestFocus()
+        root.addView(surfaceView, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(remote)
+        setContentView(root)
     }
 
-    private fun refreshUsb() {
-        val devices = usbManager.deviceList.values.toList()
-        if (devices.isEmpty()) {
-            status.text = "Ожидание телефона по USB"
-            details.text = "Подключи Realme C63 к USB-порту X96Q. На телефоне включи отладку по USB.\n\nЕсли Android спросит разрешение на USB-доступ или RSA-ключ — подтверди его."
+    private fun makeButton(label: String, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
+    private fun findAndConnect() {
+        if (!surfaceView.holder.surface.isValid) {
+            showStatus("Подготавливаю экран. Подожди секунду и нажми ещё раз.")
             return
         }
-        val report = devices.joinToString("\n\n") { device ->
-            val adb = AdbUsbTransport.findAdbInterface(device)
-            "Устройство: ${device.deviceName}\nVID: ${device.vendorId}  PID: ${device.productId}\nИнтерфейсы: ${device.interfaceCount}\nADB-интерфейс: ${if (adb != null) "найден" else "не найден"}"
+        val device = UsbAdbTransport.discover(usbManager).firstOrNull()
+        if (device == null) {
+            showStatus("ADB-устройство не найдено. Проверь USB-отладку на телефоне и кабель.")
+            return
         }
-        status.text = "USB-устройств: ${devices.size}"
-        details.text = report + "\n\nНажми кнопку ещё раз после включения USB-отладки. Следующий этап — ADB-авторизация и запуск scrcpy-server."
-        devices.firstOrNull { AdbUsbTransport.findAdbInterface(it) != null }?.let { device ->
-            if (usbManager.hasPermission(device)) connectAdbInterface(device)
-            else requestUsbPermission(device)
+        connectedDevice = device
+        if (!usbManager.hasPermission(device)) {
+            showStatus("Запрашиваю разрешение Android на USB-доступ…")
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val pending = PendingIntent.getBroadcast(
+                this, 0, Intent(permissionAction).setPackage(packageName), flags
+            )
+            usbManager.requestPermission(device, pending)
+        } else {
+            connectAndMirror(device)
         }
     }
 
-    private fun requestUsbPermission(device: UsbDevice) {
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-        val permissionIntent = PendingIntent.getBroadcast(this, 0, Intent(permissionAction).setPackage(packageName), flags)
-        usbManager.requestPermission(device, permissionIntent)
-        status.text = "Ожидаем разрешение USB"
+    private fun connectAndMirror(device: UsbDevice) {
+        if (!connecting.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                showStatus("Подключаю ADB. Разреши RSA-отладку на телефоне, если появится запрос…")
+                val client = withContext(Dispatchers.IO) {
+                    DefaultAdbClient.factory(applicationContext).create()
+                }
+                adbClient = client
+                withContext(Dispatchers.IO) { client.connectUsb(device) }
+                showStatus("ADB подключён. Загружаю scrcpy-server…")
+                val mirror = ScrcpyClient(client)
+                scrcpyClient = mirror
+                launch {
+                    mirror.state.collect { state ->
+                        when (state) {
+                            ScrcpyState.Idle -> Unit
+                            ScrcpyState.InstallingServer -> showStatus("Устанавливаю scrcpy-server на телефон…")
+                            ScrcpyState.StartingServer -> showStatus("Запускаю сервер трансляции…")
+                            ScrcpyState.ConnectingStreams -> showStatus("Открываю видеоканал…")
+                            is ScrcpyState.Streaming -> showStatus("Трансляция активна: ${state.videoSize.width} × ${state.videoSize.height}")
+                            is ScrcpyState.Failed -> showStatus("Ошибка трансляции: ${state.cause.message ?: state.cause.javaClass.simpleName}")
+                        }
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    assets.open("scrcpy-server-v4.0").use { server ->
+                        mirror.start(
+                            server,
+                            surfaceView.holder.surface,
+                            ScrcpyConfig(maxSize = 1280, videoBitRate = 4_000_000, maxFps = 30)
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showStatus("Не удалось запустить трансляцию: ${error.message ?: error.javaClass.simpleName}")
+                scrcpyClient?.close()
+                scrcpyClient = null
+                adbClient?.close()
+                adbClient = null
+            } finally {
+                connecting.set(false)
+            }
+        }
     }
 
-    private fun connectAdbInterface(device: UsbDevice) {
-        adbConnection?.close()
-        val result = AdbUsbTransport.open(this, device)
-        adbConnection = result.connection
-        status.text = if (result.connection != null) "ADB USB-интерфейс открыт" else "Не удалось открыть ADB-интерфейс"
-        details.text = result.message + "\n\nВажно: USB-доступ и обнаружение ADB-интерфейса — подготовительный этап. ADB-протокол, RSA-рукопожатие, видео и звук пока не реализованы."
+    private fun sendKey(keyCode: Int) {
+        val mirror = scrcpyClient ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                mirror.injectKey(0, keyCode)
+                mirror.injectKey(1, keyCode)
+            }.onFailure { error -> showStatus("Не удалось отправить команду: ${error.message}") }
+        }
+    }
+
+    private fun stopMirroring() {
+        scrcpyClient?.close()
+        scrcpyClient = null
+        adbClient?.close()
+        adbClient = null
+        connecting.set(false)
+    }
+
+    private fun showStatus(message: String) {
+        if (::status.isInitialized) runOnUiThread { status.text = message }
     }
 }
