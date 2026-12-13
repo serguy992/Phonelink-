@@ -17,16 +17,23 @@
                 <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                     <StackPanel>
                         <TextBlock Text="ПОДКЛЮЧЕНИЕ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
-                        <TextBlock Text="Устройство Android" Margin="0,0,0,6"/>
-                        <DockPanel>
-                            <Button Content="Обновить" DockPanel.Dock="Right" Padding="12,7" Margin="8,0,0,0" Click="Refresh_Click"/>
-                            <ComboBox x:Name="DeviceBox" Height="34" VerticalContentAlignment="Center"/>
-                        </DockPanel>
-                        <TextBlock x:Name="DeviceStatus" Text="Проверка подключения…" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#B8C6D9"/>
+                        <TextBlock Text="Способ подключения" Margin="0,0,0,6"/>
+                        <UniformGrid Columns="2" Margin="0,0,0,12">
+                            <RadioButton x:Name="UsbModeRadio" Content="По USB (кабель)" IsChecked="True" Checked="ConnectionMode_Changed" Margin="0,4"/>
+                            <RadioButton x:Name="WifiModeRadio" Content="По Wi-Fi" Checked="ConnectionMode_Changed" Margin="0,4"/>
+                        </UniformGrid>
+                        <StackPanel x:Name="UsbConnectionPanel">
+                            <TextBlock Text="Устройство Android" Margin="0,0,0,6"/>
+                            <DockPanel>
+                                <Button Content="Обновить" DockPanel.Dock="Right" Padding="12,7" Margin="8,0,0,0" Click="Refresh_Click"/>
+                                <ComboBox x:Name="DeviceBox" Height="34" VerticalContentAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock x:Name="DeviceStatus" Text="Проверка подключения…" TextWrapping="Wrap" Margin="0,12,0,0" Foreground="#B8C6D9"/>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
-                <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
+                <Border x:Name="WifiConnectionPanel" Visibility="Collapsed" Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                     <StackPanel>
                         <TextBlock Text="ПОДКЛЮЧЕНИЕ ПО WI-FI" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
                         <TextBlock Text="Телефон и компьютер должны быть в одной сети Wi-Fi. На Android откройте Настройки → Для разработчиков → Беспроводная отладка и включите её." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
@@ -48,7 +55,7 @@
                 <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                     <StackPanel>
                         <TextBlock Text="ФАЙЛЫ ТЕЛЕФОНА" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
-                        <TextBlock Text="Двустороннее копирование файлов через USB. Оригиналы не удаляются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,8"/>
+                        <TextBlock Text="Двустороннее копирование файлов через выбранное USB- или Wi-Fi-подключение. Оригиналы не удаляются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,8"/>
                         <DockPanel Margin="0,0,0,8">
                             <Button Content="Обновить" DockPanel.Dock="Right" Padding="12,7" Margin="8,0,0,0" Click="RefreshFiles_Click"/>
                             <Button Content="Назад" DockPanel.Dock="Right" Padding="12,7" Margin="0,0,8,0" Click="UpFolder_Click"/>
@@ -125,7 +132,7 @@
                     <Button Content="Остановить" Padding="18,10" Margin="0,0,10,0" Click="Stop_Click"/>
                     <Button Content="Подключить и показать экран" Padding="18,10" Background="#2864D8" Foreground="White" BorderBrush="#2864D8" FontWeight="SemiBold" Click="Connect_Click"/>
                 </StackPanel>
-                <TextBlock Text="Для первого подключения включите «Отладку по USB» в параметрах разработчика телефона и подтвердите запрос на экране." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,18,0,0"/>
+                <TextBlock Text="Для USB включите «Отладку по USB». Для Wi-Fi используйте раздел беспроводной отладки. Подтвердите запрос на телефоне." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,18,0,0"/>
                 <TextBlock Text="Трансляция выполняется компонентом scrcpy. Его авторские права и лицензия сохраняются." TextWrapping="Wrap" Foreground="#778397" FontSize="10" Margin="0,7,0,0"/>
             </StackPanel>
         </Grid>
