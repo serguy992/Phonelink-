@@ -17,7 +17,7 @@ val downloadScrcpyServer by tasks.registering {
         if (!output.exists() || sha256(output) != scrcpyServerSha256) {
             output.parentFile.mkdirs()
             URL("https://github.com/Genymobile/scrcpy/releases/download/v$scrcpyServerVersion/scrcpy-server-v$scrcpyServerVersion")
-                .openStream().use { input -> output.outputStream().use(input::copyTo) }
+                .openStream().use { input -> output.outputStream().use { out -> input.copyTo(out) } }
         }
         check(sha256(output) == scrcpyServerSha256) {
             "scrcpy-server checksum mismatch; refusing to package an unverified server"
