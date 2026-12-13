@@ -597,6 +597,57 @@ public partial class MainWindow : Window
         }
     }
 
+
+    private string[] _uploadFiles = Array.Empty<string>();
+
+    private void ChooseUploadFiles_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Выберите файлы для отправки на телефон",
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            _uploadFiles = dialog.FileNames;
+            UploadFilesStatus.Text = $"Выбрано файлов: {_uploadFiles.Length}";
+        }
+    }
+
+    private async void UploadFiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (DeviceBox.SelectedItem is not string serial)
+        {
+            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            return;
+        }
+        if (_uploadFiles.Length == 0)
+        {
+            FilesStatus.Text = "Сначала выберите файлы на компьютере.";
+            return;
+        }
+
+        var destination = string.IsNullOrWhiteSpace(_currentPhoneFolder) ? "/sdcard" : _currentPhoneFolder;
+        int completed = 0;
+        try
+        {
+            foreach (var file in _uploadFiles)
+            {
+                FilesStatus.Text = $"Отправка на телефон {completed + 1} из {_uploadFiles.Length}: {Path.GetFileName(file)}";
+                await RunAdbAsync("-s", serial, "push", file, destination);
+                completed++;
+            }
+            FilesStatus.Text = $"Готово. На телефон скопировано файлов: {completed}. Исходники на ПК сохранены.";
+            UploadFilesStatus.Text = "Передача завершена.";
+            await LoadPhoneFolderAsync(destination);
+        }
+        catch (Exception ex)
+        {
+            FilesStatus.Text = $"Отправлено {completed} из {_uploadFiles.Length}. Ошибка: {ex.Message}";
+        }
+    }
+
     private sealed record PhoneFileEntry(string Name, string DisplayName, bool IsDirectory, string RemotePath);
 
     private sealed record AppEntry(string PackageName, string DisplayName);
