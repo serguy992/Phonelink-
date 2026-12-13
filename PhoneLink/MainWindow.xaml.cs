@@ -188,6 +188,12 @@ public partial class MainWindow : Window
     private void Theme_Click(object sender, RoutedEventArgs e)
     {
         _dark = !_dark;
+        ApplyTheme();
+        SaveSettings();
+    }
+
+    private void ApplyTheme()
+    {
         var bg = _dark ? Color.FromRgb(28, 31, 38) : Colors.WhiteSmoke;
         var fg = _dark ? Brushes.WhiteSmoke : Brushes.Black;
         Root.Background = new SolidColorBrush(bg);
@@ -197,7 +203,6 @@ public partial class MainWindow : Window
             if (element is TextBox or ComboBox) element.Background = _dark ? new SolidColorBrush(Color.FromRgb(45, 49, 58)) : Brushes.White;
         }
         ThemeButton.Content = _dark ? "Тёмная тема" : "Светлая тема";
-        SaveSettings();
     }
 
     private static IEnumerable<T> FindVisualChildren<T>(DependencyObject parent) where T : DependencyObject
@@ -234,7 +239,7 @@ public partial class MainWindow : Window
             ScreenOffCheck.IsChecked = s.ScreenOff;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
             _dark = s.Dark;
-            if (!_dark) Theme_Click(this, new RoutedEventArgs());
+            ApplyTheme();
         }
         catch { }
         finally { _loadingSettings = false; }
