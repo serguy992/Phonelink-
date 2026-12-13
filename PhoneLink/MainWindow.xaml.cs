@@ -81,7 +81,7 @@ public MainWindow()
 
             DeviceStatus.Text = devices.Length switch
             {
-                0 => "Телефон не найден. Проверьте USB и отладку по USB.",
+                0 => "Телефон не найден. Проверьте USB или беспроводную отладку.",
                 1 => "Телефон подключён и готов.",
                 _ => $"Найдено устройств: {devices.Length}. Выберите нужное."
             };
@@ -167,6 +167,18 @@ public MainWindow()
         if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout.Result))
             throw new InvalidOperationException(stderr.Result);
         return stdout.Result;
+    }
+
+    private void ConnectionMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (UsbConnectionPanel == null || WifiConnectionPanel == null) return;
+        var useWifi = WifiModeRadio.IsChecked == true;
+        UsbConnectionPanel.Visibility = useWifi ? Visibility.Collapsed : Visibility.Visible;
+        WifiConnectionPanel.Visibility = useWifi ? Visibility.Visible : Visibility.Collapsed;
+        if (useWifi)
+            WifiStatus.Text = "Включите беспроводную отладку на телефоне и выполните сопряжение.";
+        else
+            DeviceStatus.Text = "Подключите телефон кабелем USB и нажмите «Обновить».";
     }
 
     private static bool TryParseWifiEndpoint(string value, out string endpoint)
@@ -497,7 +509,7 @@ public MainWindow()
     {
         if (DeviceBox.SelectedItem is not string serial)
         {
-            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            FilesStatus.Text = "Сначала подключите телефон по USB или Wi-Fi.";
             return;
         }
         if (!Directory.Exists(Path.GetDirectoryName(AdbPath)) || !File.Exists(AdbPath))
@@ -577,7 +589,7 @@ public MainWindow()
     {
         if (DeviceBox.SelectedItem is not string serial)
         {
-            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            FilesStatus.Text = "Сначала подключите телефон по USB или Wi-Fi.";
             return;
         }
         if (string.IsNullOrWhiteSpace(_downloadFolder))
@@ -631,7 +643,7 @@ public MainWindow()
     {
         if (DeviceBox.SelectedItem is not string serial)
         {
-            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            FilesStatus.Text = "Сначала подключите телефон по USB или Wi-Fi.";
             return;
         }
         if (_uploadFiles.Length == 0)
