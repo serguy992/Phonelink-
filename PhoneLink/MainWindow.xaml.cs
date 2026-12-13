@@ -53,6 +53,9 @@ public MainWindow()
 
     private async Task RefreshDevicesAsync()
     {
+        // Не запускаем опрос ADB параллельно с видеопотоком scrcpy:
+        // это лишняя нагрузка на USB/ADB во время трансляции.
+        if (_streamProcess is { HasExited: false }) return;
         if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
@@ -231,7 +234,7 @@ public MainWindow()
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
             "--video-bit-rate", bitrate,
-            "--video-buffer=50",
+            "--video-buffer=0",
             "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
