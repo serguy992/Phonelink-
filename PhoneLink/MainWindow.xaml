@@ -28,6 +28,25 @@
 
                 <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                     <StackPanel>
+                        <TextBlock Text="ОКНА ПРИЛОЖЕНИЙ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
+                        <TextBlock Text="Выберите приложение телефона, нажмите правой кнопкой мыши и выберите «Открыть в отдельном окне»." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,8"/>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button Content="Обновить список" DockPanel.Dock="Right" Padding="12,7" Margin="8,0,0,0" Click="LoadApps_Click"/>
+                            <TextBlock x:Name="AppsStatus" Text="Сначала подключите телефон." VerticalAlignment="Center" Foreground="#B8C6D9" TextWrapping="Wrap"/>
+                        </DockPanel>
+                        <ListBox x:Name="AppsList" Height="150" Background="#20242C" Foreground="#F5F5F5" BorderBrush="#414957" DisplayMemberPath="DisplayName" ContextMenuOpening="AppsList_ContextMenuOpening">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Открыть в отдельном окне" Click="OpenAppWindow_Click"/>
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                        </ListBox>
+                        <TextBlock Text="Окно приложения будет работать отдельно от основной трансляции. Поддержка виртуального экрана зависит от версии Android и самого приложения." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,8,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Background="#292E38" CornerRadius="12" Padding="18" Margin="0,0,0,14">
+                    <StackPanel>
                         <TextBlock Text="КАЧЕСТВО ТРАНСЛЯЦИИ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,12"/>
                         <TextBlock Text="Профиль"/>
                         <ComboBox x:Name="ProfileBox" Height="34" Margin="0,5,0,12" SelectionChanged="ProfileBox_SelectionChanged"/>
