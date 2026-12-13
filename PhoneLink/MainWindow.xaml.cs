@@ -26,11 +26,11 @@ public MainWindow()
         InitializeComponent();
         ProfileBox.ItemsSource = new[] { "Экономичный", "Сбалансированный", "Высокое качество", "Максимальная плавность", "Ручная настройка" };
         ProfileBox.SelectedIndex = 1;
-        _deviceTimer.Tick += (_, _) => RefreshDevices();
-        Loaded += (_, _) =>
+        _deviceTimer.Tick += async (_, _) => await RefreshDevicesAsync();
+        Loaded += async (_, _) =>
         {
             LoadSettings();
-            RefreshDevices();
+            await RefreshDevicesAsync();
             _deviceTimer.Start();
         };
         Closing += async (_, e) =>
@@ -49,17 +49,20 @@ public MainWindow()
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
     private string ScrcpyPath => Path.Combine(_baseDir, "scrcpy", "scrcpy.exe");
 
-    private void RefreshDevices()
-    {
-        if (!File.Exists(AdbPath))
-        {
-            DeviceStatus.Text = "Не найдены ADB-файлы. Переустановите Phone Link.";
-            return;
-        }
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
+    private async Task RefreshDevicesAsync()
+    {
+        if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
-            var result = RunCapture(AdbPath, "devices");
+            if (!File.Exists(AdbPath))
+            {
+                DeviceStatus.Text = "Не найдены ADB-файлы. Переустановите Phone Link.";
+                return;
+            }
+
+            var result = await RunCaptureAsync(AdbPath, "devices");
             var devices = result.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Skip(1)
                 .Select(x => x.Trim().Split('\t'))
@@ -80,6 +83,36 @@ public MainWindow()
             };
         }
         catch (Exception ex) { DeviceStatus.Text = "Ошибка ADB: " + ex.Message; }
+        finally { _refreshLock.Release(); }
+    }
+
+    private static async Task<string> RunCaptureAsync(string exe, string args)
+    {
+        using var p = new Process();
+        p.StartInfo = new ProcessStartInfo(exe, args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        p.Start();
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        try
+        {
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            try { p.Kill(true); } catch { }
+            throw new TimeoutException("ADB не ответил за 5 секунд. Попробуйте обновить список устройств.");
+        }
+        var output = await stdout;
+        var error = await stderr;
+        if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(output))
+            throw new InvalidOperationException(error);
+        return output;
     }
 
     private static string RunCapture(string exe, string args)
@@ -510,7 +543,7 @@ public MainWindow()
     private sealed record PhoneFileEntry(string Name, string DisplayName, bool IsDirectory, string RemotePath);
 
 
-    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshDevicesAsync();
 
     private void Theme_Click(object sender, RoutedEventArgs e)
     {
