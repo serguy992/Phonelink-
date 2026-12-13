@@ -1,10 +1,16 @@
 package ru.phonelink.tv
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -14,17 +20,55 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var details: TextView
     private val usbManager by lazy { getSystemService(USB_SERVICE) as UsbManager }
+    private var adbConnection: android.hardware.usb.UsbDeviceConnection? = null
+    private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
+
+    private val permissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != permissionAction) return
+            val device = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            if (device == null) {
+                refreshUsb()
+                return
+            }
+            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                connectAdbInterface(device)
+            } else {
+                status.text = "USB-доступ не разрешён"
+                details.text = "Разреши PhoneLink TV доступ к подключённому телефону и повтори подключение."
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildScreen()
+        val filter = IntentFilter(permissionAction)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(permissionReceiver, filter)
+        }
         refreshUsb()
     }
 
     override fun onResume() {
         super.onResume()
         if (::details.isInitialized) refreshUsb()
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(permissionReceiver) } catch (_: IllegalArgumentException) { }
+        adbConnection?.close()
+        adbConnection = null
+        super.onDestroy()
     }
 
     private fun buildScreen() {
@@ -52,7 +96,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val refresh = TextView(this).apply {
-            text = "Обновить USB-устройства"
+            text = "Проверить USB / запросить доступ"
             textSize = 18f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
@@ -66,24 +110,42 @@ class MainActivity : Activity() {
         root.addView(status)
         root.addView(details)
         root.addView(refresh)
-        val scroll = ScrollView(this).apply { addView(root) }
-        setContentView(scroll)
+        setContentView(ScrollView(this).apply { addView(root) })
         refresh.requestFocus()
     }
 
     private fun refreshUsb() {
         val devices = usbManager.deviceList.values.toList()
-        status.text = if (devices.isEmpty()) {
-            "Ожидание подключения телефона по USB"
-        } else {
-            "USB-устройств обнаружено: ${devices.size}"
+        if (devices.isEmpty()) {
+            status.text = "Ожидание телефона по USB"
+            details.text = "Подключи Realme C63 к USB-порту X96Q. На телефоне включи отладку по USB.\n\nЕсли Android спросит разрешение на USB-доступ или RSA-ключ — подтверди его."
+            return
         }
-        details.text = if (devices.isEmpty()) {
-            "Подключите телефон к USB-порту приставки.\n\nВажно: эта сборка проверяет USB Host и готовит основу TV-клиента. Передача экрана и звука через ADB ещё не реализована."
-        } else {
-            devices.joinToString("\n\n") { device ->
-                "Устройство: ${device.deviceName}\nVID: ${device.vendorId}  PID: ${device.productId}\nИнтерфейсы: ${device.interfaceCount}"
-            } + "\n\nСледующий этап: ADB-аутентификация, запуск scrcpy-server и аппаратное декодирование."
+        val report = devices.joinToString("\n\n") { device ->
+            val adb = AdbUsbTransport.findAdbInterface(device)
+            "Устройство: ${device.deviceName}\nVID: ${device.vendorId}  PID: ${device.productId}\nИнтерфейсы: ${device.interfaceCount}\nADB-интерфейс: ${if (adb != null) "найден" else "не найден"}"
         }
+        status.text = "USB-устройств: ${devices.size}"
+        details.text = report + "\n\nНажми кнопку ещё раз после включения USB-отладки. Следующий этап — ADB-авторизация и запуск scrcpy-server."
+        devices.firstOrNull { AdbUsbTransport.findAdbInterface(it) != null }?.let { device ->
+            if (usbManager.hasPermission(device)) connectAdbInterface(device)
+            else requestUsbPermission(device)
+        }
+    }
+
+    private fun requestUsbPermission(device: UsbDevice) {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        val permissionIntent = PendingIntent.getBroadcast(this, 0, Intent(permissionAction).setPackage(packageName), flags)
+        usbManager.requestPermission(device, permissionIntent)
+        status.text = "Ожидаем разрешение USB"
+    }
+
+    private fun connectAdbInterface(device: UsbDevice) {
+        adbConnection?.close()
+        val result = AdbUsbTransport.open(this, device)
+        adbConnection = result.connection
+        status.text = if (result.connection != null) "ADB USB-интерфейс открыт" else "Не удалось открыть ADB-интерфейс"
+        details.text = result.message + "\n\nВажно: USB-доступ и обнаружение ADB-интерфейса — подготовительный этап. ADB-протокол, RSA-рукопожатие, видео и звук пока не реализованы."
     }
 }
