@@ -25,8 +25,6 @@ public MainWindow()
     {
         InitializeComponent();
         ProfileBox.ItemsSource = new[] { "Экономичный", "Сбалансированный", "Высокое качество", "Максимальная плавность", "Ручная настройка" };
-        WindowSizeBox.ItemsSource = new[] { "Маленькое", "Стандартное", "Большое" };
-        WindowSizeBox.SelectedIndex = 1;
         ProfileBox.SelectedIndex = 1;
         _deviceTimer.Tick += async (_, _) => await RefreshDevicesAsync();
         Loaded += async (_, _) =>
@@ -170,11 +168,6 @@ public MainWindow()
         return stdout.Result;
     }
 
-    private void WindowSizeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_loadingSettings) SaveSettings();
-    }
-
     private void ProfileBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (MaxSizeBox == null || ProfileBox.SelectedIndex < 0) return;
@@ -242,13 +235,7 @@ public MainWindow()
             "--max-fps", fps.ToString(),
             "--video-bit-rate", bitrate,
             "--video-buffer=0",
-            "--video-codec=h264",
-            "--window-width", (WindowSizeBox.SelectedIndex switch
-            {
-                0 => "480",
-                2 => "1100",
-                _ => "800"
-            })
+            "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
         if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
@@ -616,7 +603,6 @@ public MainWindow()
             GamepadCheck.IsChecked = s.Gamepad;
             GameModeCheck.IsChecked = s.GameMode;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
-            WindowSizeBox.SelectedIndex = Math.Clamp(s.WindowSizeIndex, 0, 2);
             _dark = s.Dark;
             ApplyTheme();
         }
@@ -632,13 +618,12 @@ public MainWindow()
             Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
-                GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark,
-                WindowSizeBox.SelectedIndex);
+                GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
     }
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
-        bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark, int WindowSizeIndex = 1);
+        bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark);
 }
