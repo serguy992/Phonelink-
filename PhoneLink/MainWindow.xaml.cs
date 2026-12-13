@@ -41,6 +41,7 @@ public partial class MainWindow : Window
             _deviceTimer.Stop();
             DeviceStatus.Text = "Завершение Phone Link…";
             await StopStreamAsync();
+            await StopAppWindowsAsync();
             SaveSettings();
             _allowClose = true;
             Close();
