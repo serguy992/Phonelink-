@@ -16,8 +16,10 @@ public partial class MainWindow : Window
         "PhoneLink", "settings.json");
     private Process? _streamProcess;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private readonly SemaphoreSlim _stopLock = new(1, 1);
     private bool _loadingSettings;
     private bool _dark = true;
+    private bool _allowClose;
 
     public MainWindow()
     {
@@ -31,7 +33,17 @@ public partial class MainWindow : Window
             RefreshDevices();
             _deviceTimer.Start();
         };
-        Closing += (_, _) => { _deviceTimer.Stop(); StopStream(); SaveSettings(); };
+        Closing += async (_, e) =>
+        {
+            if (_allowClose) return;
+            e.Cancel = true;
+            _deviceTimer.Stop();
+            DeviceStatus.Text = "Завершение Phone Link…";
+            await StopStreamAsync();
+            SaveSettings();
+            _allowClose = true;
+            Close();
+        };
     }
 
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
@@ -81,11 +93,17 @@ public partial class MainWindow : Window
             CreateNoWindow = true
         };
         p.Start();
-        var output = p.StandardOutput.ReadToEnd();
-        var error = p.StandardError.ReadToEnd();
-        p.WaitForExit(5000);
-        if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(output)) throw new InvalidOperationException(error);
-        return output;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        if (!p.WaitForExit(5000))
+        {
+            try { p.Kill(true); } catch { }
+            throw new TimeoutException("ADB не ответил за 5 секунд. Попробуйте обновить список устройств.");
+        }
+        Task.WaitAll(stdout, stderr);
+        if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout.Result))
+            throw new InvalidOperationException(stderr.Result);
+        return stdout.Result;
     }
 
     private void ProfileBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -143,6 +161,7 @@ public partial class MainWindow : Window
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
         if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
+        if (GamepadCheck.IsChecked == true) args.Add("--gamepad=uhid");
 
         try
         {
@@ -156,31 +175,87 @@ public partial class MainWindow : Window
                 }
             };
             foreach (var arg in args) _streamProcess.StartInfo.ArgumentList.Add(arg);
-            _streamProcess.EnableRaisingEvents = true;
-            _streamProcess.Exited += (_, _) => Dispatcher.Invoke(() =>
+            var startedProcess = _streamProcess;
+            startedProcess.EnableRaisingEvents = true;
+            startedProcess.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
             {
-                DeviceStatus.Text = "Трансляция завершена.";
-                _streamProcess?.Dispose();
-                _streamProcess = null;
+                if (ReferenceEquals(_streamProcess, startedProcess))
+                {
+                    _streamProcess = null;
+                    DeviceStatus.Text = "Трансляция завершена.";
+                    startedProcess.Dispose();
+                }
             });
-            _streamProcess.Start();
-            DeviceStatus.Text = "Трансляция запущена. Окно scrcpy появится отдельно.";
+            startedProcess.Start();
+            DeviceStatus.Text = GamepadCheck.IsChecked == true
+                ? "Трансляция запущена. Режим геймпада UHID включён."
+                : "Трансляция запущена. Окно scrcpy появится отдельно.";
             SaveSettings();
         }
-        catch (Exception ex) { DeviceStatus.Text = "Не удалось запустить трансляцию: " + ex.Message; }
-    }
-
-    private void Stop_Click(object sender, RoutedEventArgs e) => StopStream();
-
-    private void StopStream()
-    {
-        try
+        catch (Exception ex)
         {
-            if (_streamProcess is { HasExited: false }) _streamProcess.Kill(true);
             _streamProcess?.Dispose();
             _streamProcess = null;
+            DeviceStatus.Text = "Не удалось запустить трансляцию: " + ex.Message;
         }
-        catch { }
+    }
+
+    private async void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        DeviceStatus.Text = "Останавливаем трансляцию…";
+        await StopStreamAsync();
+        DeviceStatus.Text = "Трансляция остановлена.";
+    }
+
+    private async Task StopStreamAsync()
+    {
+        await _stopLock.WaitAsync();
+        try
+        {
+            var process = _streamProcess;
+            _streamProcess = null;
+            if (process == null) return;
+
+            try
+            {
+                if (!process.HasExited)
+                {
+                    // Сначала просим окно scrcpy закрыться штатно, чтобы оно успело
+                    // выполнить собственную очистку на Android.
+                    process.CloseMainWindow();
+                    try
+                    {
+                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                    }
+                    catch (TimeoutException)
+                    {
+                        if (!process.HasExited) process.Kill(entireProcessTree: true);
+                        try
+                        {
+                            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                        }
+                        catch (TimeoutException)
+                        {
+                            DeviceStatus.Text = "Процесс не ответил даже на принудительное завершение. Проверьте диспетчер задач.";
+                        }
+                    }
+                }
+            }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                DeviceStatus.Text = "Не удалось штатно закрыть scrcpy: " + ex.Message;
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            }
+            finally
+            {
+                process.Dispose();
+            }
+        }
+        finally
+        {
+            _stopLock.Release();
+        }
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
@@ -237,6 +312,7 @@ public partial class MainWindow : Window
             BitrateBox.Text = s.Bitrate;
             AudioCheck.IsChecked = s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
+            GamepadCheck.IsChecked = s.Gamepad;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
             _dark = s.Dark;
             ApplyTheme();
@@ -253,12 +329,12 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
-                ScaleSlider.Value, _dark);
+                GamepadCheck.IsChecked == true, ScaleSlider.Value, _dark);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
     }
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
-        bool Audio, bool ScreenOff, double Scale, bool Dark);
+        bool Audio, bool ScreenOff, bool Gamepad, double Scale, bool Dark);
 }
