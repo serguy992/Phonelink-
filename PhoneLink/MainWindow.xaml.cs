@@ -21,9 +21,7 @@ public partial class MainWindow : Window
     private bool _dark = true;
     private bool _allowClose;
     private bool _gameModeChangeGuard;
-    private readonly List<Process> _appWindowProcesses = new();
-
-    public MainWindow()
+public MainWindow()
     {
         InitializeComponent();
         ProfileBox.ItemsSource = new[] { "Экономичный", "Сбалансированный", "Высокое качество", "Максимальная плавность", "Ручная настройка" };
@@ -42,7 +40,6 @@ public partial class MainWindow : Window
             _deviceTimer.Stop();
             DeviceStatus.Text = "Завершение Phone Link…";
             await StopStreamAsync();
-            await StopAppWindowsAsync();
             SaveSettings();
             _allowClose = true;
             Close();
@@ -200,7 +197,9 @@ public partial class MainWindow : Window
             "-s", serial,
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
-            "--video-bit-rate", bitrate
+            "--video-bit-rate", bitrate,
+            "--video-buffer=50",
+            "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
         if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
@@ -313,146 +312,6 @@ public partial class MainWindow : Window
         try { SaveSettings(); }
         finally { _gameModeChangeGuard = false; }
     }
-
-    private async void LoadApps_Click(object sender, RoutedEventArgs e)
-    {
-        if (DeviceBox.SelectedItem is not string serial)
-        {
-            AppsStatus.Text = "Сначала подключите телефон через USB.";
-            return;
-        }
-        if (!File.Exists(ScrcpyPath))
-        {
-            AppsStatus.Text = "Не найдены файлы scrcpy.";
-            return;
-        }
-
-        AppsStatus.Text = "Получаем названия приложений с телефона…";
-        try
-        {
-            var output = await Task.Run(() => RunCapture(ScrcpyPath,
-                new[] { "-s", serial, "--list-apps" }));
-            var apps = new List<AppEntry>();
-            foreach (var rawLine in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var line = rawLine.Trim();
-                var match = System.Text.RegularExpressions.Regex.Match(
-                    line, @"(?<package>[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\s*$");
-                if (!match.Success) continue;
-                var package = match.Groups["package"].Value;
-                var displayName = line[..match.Index].Trim(' ', '\t', '*', '-', ':');
-                if (string.IsNullOrWhiteSpace(displayName)) displayName = package;
-                if (!apps.Any(app => app.PackageName == package))
-                    apps.Add(new AppEntry(package, displayName));
-            }
-
-            AppsList.ItemsSource = apps.OrderBy(app => app.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
-            AppsStatus.Text = apps.Count == 0
-                ? "Не удалось распознать список приложений. Проверьте версию scrcpy."
-                : $"Найдено приложений: {apps.Count}. Щёлкните правой кнопкой по нужному.";
-        }
-        catch (Exception ex)
-        {
-            AppsStatus.Text = "Не удалось получить список: " + ex.Message;
-        }
-    }
-
-    private void AppsList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
-    {
-        var point = System.Windows.Input.Mouse.GetPosition(AppsList);
-        var hit = AppsList.InputHitTest(point) as DependencyObject;
-        while (hit != null && hit is not ListBoxItem)
-            hit = VisualTreeHelper.GetParent(hit);
-        if (hit is ListBoxItem item)
-            AppsList.SelectedItem = item.DataContext;
-        else
-            e.Handled = true;
-    }
-
-    private void OpenAppWindow_Click(object sender, RoutedEventArgs e)
-    {
-        if (AppsList.SelectedItem is not AppEntry app)
-        {
-            AppsStatus.Text = "Сначала выберите приложение.";
-            return;
-        }
-        if (DeviceBox.SelectedItem is not string serial)
-        {
-            AppsStatus.Text = "Телефон не подключён.";
-            return;
-        }
-        if (!File.Exists(ScrcpyPath))
-        {
-            AppsStatus.Text = "Не найдены файлы scrcpy.";
-            return;
-        }
-
-        try
-        {
-            var process = new Process
-            {
-                StartInfo = new ProcessStartInfo(ScrcpyPath)
-                {
-                    WorkingDirectory = Path.GetDirectoryName(ScrcpyPath)!,
-                    UseShellExecute = false,
-                    CreateNoWindow = false
-                }
-            };
-            var args = new List<string>
-            {
-                "-s", serial,
-                "--new-display=1280x800",
-                "--start-app=" + app.PackageName,
-                "--no-vd-destroy-content",
-                "--window-title=Phone Link — " + app.DisplayName,
-                "--video-bit-rate=8M"
-            };
-            // Если основная трансляция уже передаёт звук, не запускаем второй аудиопоток.
-            if (_streamProcess is { HasExited: false } && AudioCheck.IsChecked == true)
-                args.Add("--no-audio");
-            foreach (var arg in args)
-                process.StartInfo.ArgumentList.Add(arg);
-
-            process.EnableRaisingEvents = true;
-            process.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
-            {
-                _appWindowProcesses.Remove(process);
-                process.Dispose();
-            });
-            process.Start();
-            _appWindowProcesses.Add(process);
-            AppsStatus.Text = $"Открываем отдельное окно: {app.DisplayName}";
-        }
-        catch (Exception ex)
-        {
-            AppsStatus.Text = "Не удалось открыть приложение: " + ex.Message;
-        }
-    }
-
-    private async Task StopAppWindowsAsync()
-    {
-        var processes = _appWindowProcesses.ToArray();
-        _appWindowProcesses.Clear();
-        foreach (var process in processes)
-        {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.CloseMainWindow();
-                    try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
-                    catch (TimeoutException)
-                    {
-                        if (!process.HasExited) process.Kill(entireProcessTree: true);
-                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
-                    }
-                }
-            }
-            catch { try { if (!process.HasExited) process.Kill(true); } catch { } }
-            finally { process.Dispose(); }
-        }
-    }
-
 
     private string? _downloadFolder;
     private string _currentPhoneFolder = "/sdcard";
