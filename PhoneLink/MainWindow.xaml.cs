@@ -200,7 +200,7 @@ public MainWindow()
         if (DeviceBox.SelectedItem is not string serial)
         {
             DeviceStatus.Text = "Сначала подключите телефон и нажмите «Обновить».";
-            RefreshDevices();
+            _ = RefreshDevicesAsync();
             return;
         }
         var gameMode = GameModeCheck.IsChecked == true;
