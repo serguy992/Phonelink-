@@ -338,7 +338,7 @@ public partial class MainWindow : Window
                     line, @"(?<package>[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)\\s*$");
                 if (!match.Success) continue;
                 var package = match.Groups["package"].Value;
-                var displayName = line[..match.Index].Trim(' ', '\\t', '*', '-', ':');
+                var displayName = line[..match.Index].Trim(' ', '\t', '*', '-', ':');
                 if (string.IsNullOrWhiteSpace(displayName)) displayName = package;
                 if (!apps.Any(app => app.PackageName == package))
                     apps.Add(new AppEntry(package, displayName));
@@ -403,7 +403,8 @@ public partial class MainWindow : Window
                 "--start-app=" + app.PackageName,
                 "--no-vd-destroy-content",
                 "--window-title=Phone Link — " + app.DisplayName,
-                "--video-bit-rate=8M",\n                "--no-audio"
+                "--video-bit-rate=8M",
+                "--no-audio"
             })
                 process.StartInfo.ArgumentList.Add(arg);
 
