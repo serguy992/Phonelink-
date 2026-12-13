@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -166,6 +167,120 @@ public MainWindow()
         if (p.ExitCode != 0 && string.IsNullOrWhiteSpace(stdout.Result))
             throw new InvalidOperationException(stderr.Result);
         return stdout.Result;
+    }
+
+    private static bool TryParseWifiEndpoint(string value, out string endpoint)
+    {
+        endpoint = string.Empty;
+        var text = value.Trim();
+        var separator = text.LastIndexOf(':');
+        if (separator <= 0 || separator == text.Length - 1) return false;
+
+        var host = text[..separator].Trim();
+        var portText = text[(separator + 1)..].Trim();
+        if (host.StartsWith("[") && host.EndsWith("]"))
+            host = host[1..^1];
+
+        if (!IPAddress.TryParse(host, out _) ||
+            !int.TryParse(portText, out var port) || port is < 1 or > 65535)
+            return false;
+
+        endpoint = text;
+        return true;
+    }
+
+    private async Task<string> RunAdbControlAsync(params string[] args)
+    {
+        if (!File.Exists(AdbPath))
+            throw new FileNotFoundException("Не найден adb.exe. Переустановите Phone Link.", AdbPath);
+
+        using var process = new Process();
+        process.StartInfo = new ProcessStartInfo(AdbPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) process.StartInfo.ArgumentList.Add(arg);
+        process.Start();
+
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        catch (TimeoutException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException("ADB не ответил за 20 секунд. Проверьте сеть и повторите попытку.");
+        }
+
+        await Task.WhenAll(stdoutTask, stderrTask);
+        var output = stdoutTask.Result.Trim();
+        var error = stderrTask.Result.Trim();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output : error);
+
+        return string.Join(Environment.NewLine, new[] { output, error }.Where(s => !string.IsNullOrWhiteSpace(s)));
+    }
+
+    private async void WifiPair_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseWifiEndpoint(WifiPairEndpointBox.Text, out var endpoint))
+        {
+            WifiStatus.Text = "Введите IP-адрес и порт сопряжения, например 192.168.1.25:37123.";
+            return;
+        }
+
+        var code = WifiPairCodeBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(code) || code.Any(ch => !char.IsDigit(ch)))
+        {
+            WifiStatus.Text = "Введите цифровой код сопряжения, показанный на телефоне.";
+            return;
+        }
+
+        WifiStatus.Text = "Выполняется сопряжение… Не закрывайте окно.";
+        try
+        {
+            var output = await RunAdbControlAsync("pair", endpoint, code);
+            WifiStatus.Text = string.IsNullOrWhiteSpace(output)
+                ? "Сопряжение выполнено. Теперь введите основной IP-адрес и порт беспроводной отладки ниже."
+                : "Сопряжение выполнено: " + output;
+        }
+        catch (Exception ex)
+        {
+            WifiStatus.Text = "Не удалось выполнить сопряжение: " + ex.Message;
+        }
+    }
+
+    private async void WifiConnect_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseWifiEndpoint(WifiConnectEndpointBox.Text, out var endpoint))
+        {
+            WifiStatus.Text = "Введите основной IP-адрес и порт беспроводной отладки, например 192.168.1.25:42117.";
+            return;
+        }
+
+        WifiStatus.Text = "Подключаемся по Wi-Fi…";
+        try
+        {
+            var output = await RunAdbControlAsync("connect", endpoint);
+            if (output.Contains("unable to connect", StringComparison.OrdinalIgnoreCase) ||
+                output.Contains("failed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(output);
+
+            WifiStatus.Text = "Wi-Fi подключён: " + (string.IsNullOrWhiteSpace(output) ? endpoint : output);
+            await RefreshDevicesAsync();
+            var wirelessSerial = endpoint;
+            if (DeviceBox.Items.Contains(wirelessSerial))
+                DeviceBox.SelectedItem = wirelessSerial;
+        }
+        catch (Exception ex)
+        {
+            WifiStatus.Text = "Не удалось подключиться по Wi-Fi: " + ex.Message;
+        }
     }
 
     private void ProfileBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
