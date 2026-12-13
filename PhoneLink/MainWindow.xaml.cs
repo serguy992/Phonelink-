@@ -336,7 +336,7 @@ public partial class MainWindow : Window
             {
                 var line = rawLine.Trim();
                 var match = System.Text.RegularExpressions.Regex.Match(
-                    line, @"(?<package>[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)\\s*$");
+                    line, @"(?<package>[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\s*$");
                 if (!match.Success) continue;
                 var package = match.Groups["package"].Value;
                 var displayName = line[..match.Index].Trim(' ', '\t', '*', '-', ':');
