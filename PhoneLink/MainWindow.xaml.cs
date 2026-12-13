@@ -319,26 +319,35 @@ public partial class MainWindow : Window
             AppsStatus.Text = "Сначала подключите телефон через USB.";
             return;
         }
+        if (!File.Exists(ScrcpyPath))
+        {
+            AppsStatus.Text = "Не найдены файлы scrcpy.";
+            return;
+        }
 
-        AppsStatus.Text = "Получаем список приложений…";
+        AppsStatus.Text = "Получаем названия приложений с телефона…";
         try
         {
-            var output = await Task.Run(() => RunCapture(AdbPath,
-                new[] { "-s", serial, "shell", "pm", "list", "packages", "-3" }));
-            var apps = output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(line => line.Trim())
-                .Where(line => line.StartsWith("package:", StringComparison.Ordinal))
-                .Select(line => line["package:".Length..].Trim())
-                .Where(package => package.Length > 0)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(package => package, StringComparer.OrdinalIgnoreCase)
-                .Select(package => new AppEntry(package, package))
-                .ToList();
+            var output = await Task.Run(() => RunCapture(ScrcpyPath,
+                new[] { "-s", serial, "--list-apps" }));
+            var apps = new List<AppEntry>();
+            foreach (var rawLine in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                var match = System.Text.RegularExpressions.Regex.Match(
+                    line, @"(?<package>[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+)\\s*$");
+                if (!match.Success) continue;
+                var package = match.Groups["package"].Value;
+                var displayName = line[..match.Index].Trim(' ', '\\t', '*', '-', ':');
+                if (string.IsNullOrWhiteSpace(displayName)) displayName = package;
+                if (!apps.Any(app => app.PackageName == package))
+                    apps.Add(new AppEntry(package, displayName));
+            }
 
-            AppsList.ItemsSource = apps;
+            AppsList.ItemsSource = apps.OrderBy(app => app.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
             AppsStatus.Text = apps.Count == 0
-                ? "Сторонние приложения не найдены."
-                : $"Найдено приложений: {apps.Count}. Щёлкните правой кнопкой по приложению.";
+                ? "Не удалось распознать список приложений. Проверьте версию scrcpy."
+                : $"Найдено приложений: {apps.Count}. Щёлкните правой кнопкой по нужному.";
         }
         catch (Exception ex)
         {
