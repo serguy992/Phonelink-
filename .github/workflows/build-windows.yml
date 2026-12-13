@@ -36,6 +36,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'publish/scrcpy','publish/platform-tools' | Out-Null
           Copy-Item "$($folder.FullName)/*" 'publish/scrcpy' -Recurse -Force
           Copy-Item "$($folder.FullName)/adb.exe" 'publish/platform-tools/adb.exe' -Force
+          foreach ($dll in @('AdbWinApi.dll','AdbWinUsbApi.dll')) {
+            $dllPath = Join-Path $folder.FullName $dll
+            if (-not (Test-Path $dllPath)) { throw "Required ADB library not found: $dll" }
+            Copy-Item $dllPath 'publish/platform-tools/' -Force
+          }
+          Get-ChildItem 'publish/platform-tools' | Select-Object Name
           Get-ChildItem 'publish/scrcpy' | Select-Object Name
 
       - name: Publish Phone Link
