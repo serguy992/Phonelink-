@@ -10,7 +10,7 @@ on:
       - '.github/workflows/build-windows.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/Genymobile/scrcpy/releases/latest'
-          $asset = $release.assets | Where-Object { $_.name -match 'win64.*\.zip$' } | Select-Object -First 1
+          $asset = $release.assets | Where-Object { $_.name -match 'win64.*\\.zip$' } | Select-Object -First 1
           if (-not $asset) { throw 'Could not find official scrcpy Windows 64-bit archive.' }
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile scrcpy.zip
           Expand-Archive scrcpy.zip -DestinationPath scrcpy-unpacked
@@ -53,10 +53,23 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' installer/PhoneLink.iss
+          & 'C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe' installer/PhoneLink.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
 
-      - name: Upload installer
+      - name: Publish downloadable GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Phone Link v1.0.${{ github.run_number }}
+          body: |
+            Автоматическая сборка Phone Link для Windows.
+            
+            Скачайте PhoneLink-Setup.exe ниже и запустите установщик.
+          files: installer-output/PhoneLink-Setup.exe
+          make_latest: true
+          fail_on_unmatched_files: true
+
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: PhoneLink-Setup
