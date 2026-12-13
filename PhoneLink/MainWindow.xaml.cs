@@ -359,7 +359,7 @@ public partial class MainWindow : Window
 
     private void AppsList_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        var point = e.GetPosition(AppsList);
+        var point = System.Windows.Input.Mouse.GetPosition(AppsList);
         var hit = AppsList.InputHitTest(point) as DependencyObject;
         while (hit != null && hit is not ListBoxItem)
             hit = VisualTreeHelper.GetParent(hit);
