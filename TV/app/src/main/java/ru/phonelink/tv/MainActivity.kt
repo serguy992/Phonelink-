@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -44,6 +45,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val connecting = AtomicBoolean(false)
     private var adbClient: AdbClient? = null
     private var scrcpyClient: ScrcpyClient? = null
+    private var stateJob: Job? = null
     private var connectedDevice: UsbDevice? = null
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
 
@@ -190,7 +192,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 showStatus("ADB подключён. Загружаю scrcpy-server…")
                 val mirror = ScrcpyClient(client)
                 scrcpyClient = mirror
-                launch {
+                stateJob?.cancel()
+                stateJob = scope.launch {
                     mirror.state.collect { state ->
                         when (state) {
                             ScrcpyState.Idle -> Unit
@@ -236,6 +239,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun stopMirroring() {
+        stateJob?.cancel()
+        stateJob = null
         scrcpyClient?.close()
         scrcpyClient = null
         adbClient?.close()
