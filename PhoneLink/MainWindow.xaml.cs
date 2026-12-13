@@ -20,7 +20,8 @@ public partial class MainWindow : Window
     private bool _loadingSettings;
     private bool _dark = true;
     private bool _allowClose;
-    private bool _gameModeChangeGuard;\n    private readonly List<Process> _appWindowProcesses = new();
+    private bool _gameModeChangeGuard;
+    private readonly List<Process> _appWindowProcesses = new();
 
     public MainWindow()
     {
@@ -450,7 +451,8 @@ public partial class MainWindow : Window
     }
 
     private sealed record AppEntry(string PackageName, string DisplayName);
-\n    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
+
+    private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
 
     private void Theme_Click(object sender, RoutedEventArgs e)
     {
