@@ -84,7 +84,7 @@
                     <StackPanel>
                         <TextBlock Text="ИГРОВОЕ УПРАВЛЕНИЕ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
                         <CheckBox x:Name="GameModeCheck" Content="Включить игровой режим" Margin="0,0,0,8" Checked="GameModeCheck_Changed" Unchecked="GameModeCheck_Changed"/>
-                        <TextBlock Text="Для игр Phone Link временно использует 1280 px, 60 FPS и битрейт 12 Мбит/с. Остальные выбранные настройки не меняются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Text="Для игр Phone Link временно использует 1280 px, 60 FPS и битрейт 8 Мбит/с. Остальные выбранные настройки не меняются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
                         <CheckBox x:Name="GamepadCheck" Content="Передавать геймпад компьютера на Android (UHID)" Margin="0,0,0,8"/>
                         <TextBlock Text="Подключите геймпад к компьютеру до запуска трансляции. Phone Link передаст его кнопки и стики телефону как физический контроллер. Совместимость зависит от версии Android и игры." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11"/>
                         <TextBlock Text="Примечание: на некоторых устройствах Android режим UHID может быть недоступен. Назначение кнопок для игр без поддержки контроллера добавим отдельным этапом." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,7,0,0"/>
