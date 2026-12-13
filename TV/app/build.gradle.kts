@@ -31,7 +31,7 @@ fun sha256(file: java.io.File): String =
 
 android {
     namespace = "ru.phonelink.tv"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "ru.phonelink.tv"
