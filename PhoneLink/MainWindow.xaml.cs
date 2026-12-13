@@ -398,16 +398,19 @@ public partial class MainWindow : Window
                     CreateNoWindow = false
                 }
             };
-            foreach (var arg in new[]
+            var args = new List<string>
             {
                 "-s", serial,
                 "--new-display=1280x800",
                 "--start-app=" + app.PackageName,
                 "--no-vd-destroy-content",
                 "--window-title=Phone Link — " + app.DisplayName,
-                "--video-bit-rate=8M",
-                "--no-audio"
-            })
+                "--video-bit-rate=8M"
+            };
+            // Если основная трансляция уже передаёт звук, не запускаем второй аудиопоток.
+            if (_streamProcess is { HasExited: false } && AudioCheck.IsChecked == true)
+                args.Add("--no-audio");
+            foreach (var arg in args)
                 process.StartInfo.ArgumentList.Add(arg);
 
             process.EnableRaisingEvents = true;
