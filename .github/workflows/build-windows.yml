@@ -28,7 +28,7 @@ jobs:
         shell: pwsh
         run: |
           $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/Genymobile/scrcpy/releases/latest'
-          $asset = $release.assets | Where-Object { $_.name -match 'win64.*\\.zip$' } | Select-Object -First 1
+          $asset = $release.assets | Where-Object { $_.name -like 'scrcpy-win64-*.zip' } | Select-Object -First 1
           if (-not $asset) { throw 'Could not find official scrcpy Windows 64-bit archive.' }
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile scrcpy.zip
           Expand-Archive scrcpy.zip -DestinationPath scrcpy-unpacked
