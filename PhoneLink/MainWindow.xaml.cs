@@ -176,7 +176,7 @@ public MainWindow()
             0 => (960, 20, "2M"),
             1 => (1280, 30, "4M"),
             2 => (1600, 30, "8M"),
-            3 => (1280, 60, "12M"),
+            3 => (1280, 60, "8M"),
             _ => (1280, 30, "4M")
         };
         if (ProfileBox.SelectedIndex != 4)
@@ -214,7 +214,7 @@ public MainWindow()
         {
             maxSize = 1280;
             fps = 60;
-            bitrate = "12M";
+            bitrate = "8M";
         }
         else
         {
@@ -234,7 +234,9 @@ public MainWindow()
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
             "--video-bit-rate", bitrate,
-            "--video-buffer=0",
+            // Небольшой буфер сглаживает неравномерную доставку кадров по USB,
+            // сохраняя низкую задержку управления.
+            "--video-buffer=50",
             "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
@@ -267,8 +269,8 @@ public MainWindow()
             startedProcess.Start();
             DeviceStatus.Text = gameMode
                 ? (GamepadCheck.IsChecked == true
-                    ? "Игровой режим запущен (1280 px / 60 FPS / 12M). Геймпад UHID включён."
-                    : "Игровой режим запущен (1280 px / 60 FPS / 12M).")
+                    ? "Игровой режим запущен (1280 px / 60 FPS / 8M). Геймпад UHID включён."
+                    : "Игровой режим запущен (1280 px / 60 FPS / 8M).")
                 : (GamepadCheck.IsChecked == true
                     ? "Трансляция запущена. Режим геймпада UHID включён."
                     : "Трансляция запущена. Окно scrcpy появится отдельно.");
