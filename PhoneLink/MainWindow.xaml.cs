@@ -331,7 +331,7 @@ public partial class MainWindow : Window
             var output = await Task.Run(() => RunCapture(ScrcpyPath,
                 new[] { "-s", serial, "--list-apps" }));
             var apps = new List<AppEntry>();
-            foreach (var rawLine in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var rawLine in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 var line = rawLine.Trim();
                 var match = System.Text.RegularExpressions.Regex.Match(
@@ -403,7 +403,7 @@ public partial class MainWindow : Window
                 "--start-app=" + app.PackageName,
                 "--no-vd-destroy-content",
                 "--window-title=Phone Link — " + app.DisplayName,
-                "--video-bit-rate=8M"
+                "--video-bit-rate=8M",\n                "--no-audio"
             })
                 process.StartInfo.ArgumentList.Add(arg);
 
