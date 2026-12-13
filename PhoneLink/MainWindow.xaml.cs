@@ -453,6 +453,152 @@ public partial class MainWindow : Window
         }
     }
 
+
+    private string? _downloadFolder;
+    private string _currentPhoneFolder = "/sdcard";
+
+    private static string ShellQuote(string value) => "'" + value.Replace("'", "'\\''") + "'";
+
+    private async Task<string> RunAdbAsync(params string[] args)
+    {
+        using var process = new Process();
+        process.StartInfo = new ProcessStartInfo(AdbPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args) process.StartInfo.ArgumentList.Add(arg);
+        process.Start();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var output = await stdout;
+        var error = await stderr;
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? output : error);
+        return output;
+    }
+
+    private async Task LoadPhoneFolderAsync(string path)
+    {
+        if (DeviceBox.SelectedItem is not string serial)
+        {
+            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            return;
+        }
+        if (!Directory.Exists(Path.GetDirectoryName(AdbPath)) || !File.Exists(AdbPath))
+        {
+            FilesStatus.Text = "Не найден ADB. Переустановите Phone Link.";
+            return;
+        }
+
+        path = string.IsNullOrWhiteSpace(path) ? "/sdcard" : path.Trim();
+        if (!path.StartsWith('/')) path = "/sdcard/" + path;
+        path = path.TrimEnd('/');
+        if (string.IsNullOrEmpty(path)) path = "/";
+
+        FilesStatus.Text = "Читаем содержимое папки телефона…";
+        try
+        {
+            var output = await RunAdbAsync("-s", serial, "shell", "ls -1Ap " + ShellQuote(path));
+            var entries = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.TrimEnd())
+                .Where(line => line.Length > 0 && line != "./" && line != "../")
+                .Select(line =>
+                {
+                    bool isDirectory = line.EndsWith('/');
+                    string name = isDirectory ? line[..^1] : line;
+                    return new PhoneFileEntry(name, name + (isDirectory ? "/" : ""), isDirectory,
+                        path == "/" ? "/" + name : path + "/" + name);
+                })
+                .OrderByDescending(entry => entry.IsDirectory)
+                .ThenBy(entry => entry.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+
+            _currentPhoneFolder = path;
+            PhonePathBox.Text = path;
+            PhoneFilesList.ItemsSource = entries;
+            FilesStatus.Text = $"Папка открыта. Элементов: {entries.Count}. Двойной щелчок — открыть папку.";
+        }
+        catch (Exception ex)
+        {
+            FilesStatus.Text = "Не удалось прочитать папку: " + ex.Message;
+        }
+    }
+
+    private async void RefreshFiles_Click(object sender, RoutedEventArgs e) =>
+        await LoadPhoneFolderAsync(_currentPhoneFolder);
+
+    private async void GoToFolder_Click(object sender, RoutedEventArgs e) =>
+        await LoadPhoneFolderAsync(PhonePathBox.Text);
+
+    private async void UpFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var parent = _currentPhoneFolder.TrimEnd('/');
+        int slash = parent.LastIndexOf('/');
+        await LoadPhoneFolderAsync(slash <= 0 ? "/" : parent[..slash]);
+    }
+
+    private async void PhoneFilesList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (PhoneFilesList.SelectedItem is PhoneFileEntry entry && entry.IsDirectory)
+            await LoadPhoneFolderAsync(entry.RemotePath);
+    }
+
+    private void ChooseDownloadFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Выберите папку для файлов с телефона",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            _downloadFolder = dialog.FolderName;
+            DownloadFolderStatus.Text = _downloadFolder;
+        }
+    }
+
+    private async void DownloadFiles_Click(object sender, RoutedEventArgs e)
+    {
+        if (DeviceBox.SelectedItem is not string serial)
+        {
+            FilesStatus.Text = "Сначала подключите телефон через USB.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_downloadFolder))
+        {
+            FilesStatus.Text = "Сначала выберите папку на компьютере.";
+            return;
+        }
+        var selected = PhoneFilesList.SelectedItems.Cast<PhoneFileEntry>().ToList();
+        if (selected.Count == 0)
+        {
+            FilesStatus.Text = "Выберите файлы или папки для копирования.";
+            return;
+        }
+
+        int completed = 0;
+        try
+        {
+            foreach (var entry in selected)
+            {
+                FilesStatus.Text = $"Копирование {completed + 1} из {selected.Count}: {entry.Name}";
+                await RunAdbAsync("-s", serial, "pull", entry.RemotePath, _downloadFolder);
+                completed++;
+            }
+            FilesStatus.Text = $"Готово. Скопировано элементов: {completed}. Оригиналы на телефоне сохранены.";
+        }
+        catch (Exception ex)
+        {
+            FilesStatus.Text = $"Скопировано {completed} из {selected.Count}. Ошибка: {ex.Message}";
+        }
+    }
+
+    private sealed record PhoneFileEntry(string Name, string DisplayName, bool IsDirectory, string RemotePath);
+
     private sealed record AppEntry(string PackageName, string DisplayName);
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
