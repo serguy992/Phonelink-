@@ -509,7 +509,6 @@ public MainWindow()
 
     private sealed record PhoneFileEntry(string Name, string DisplayName, bool IsDirectory, string RemotePath);
 
-    private sealed record AppEntry(string PackageName, string DisplayName);
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDevices();
 
