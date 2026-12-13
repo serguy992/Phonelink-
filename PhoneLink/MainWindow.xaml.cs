@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _stopLock = new(1, 1);
     private bool _loadingSettings;
     private bool _dark = true;
-    private bool _allowClose;
+    private bool _allowClose;\n    private bool _gameModeChangeGuard;
 
     public MainWindow()
     {
@@ -144,12 +144,26 @@ public partial class MainWindow : Window
             RefreshDevices();
             return;
         }
-        if (!int.TryParse(MaxSizeBox.Text, out var maxSize) || maxSize < 480 || maxSize > 4096 ||
-            !int.TryParse(FpsBox.Text, out var fps) || fps < 5 || fps > 120 ||
-            string.IsNullOrWhiteSpace(BitrateBox.Text))
+        var gameMode = GameModeCheck.IsChecked == true;
+        int maxSize;
+        int fps;
+        string bitrate;
+        if (gameMode)
         {
-            DeviceStatus.Text = "Проверьте параметры качества: разрешение, FPS и битрейт.";
-            return;
+            maxSize = 1280;
+            fps = 60;
+            bitrate = "12M";
+        }
+        else
+        {
+            if (!int.TryParse(MaxSizeBox.Text, out maxSize) || maxSize < 480 || maxSize > 4096 ||
+                !int.TryParse(FpsBox.Text, out fps) || fps < 5 || fps > 120 ||
+                string.IsNullOrWhiteSpace(BitrateBox.Text))
+            {
+                DeviceStatus.Text = "Проверьте параметры качества: разрешение, FPS и битрейт.";
+                return;
+            }
+            bitrate = BitrateBox.Text.Trim();
         }
 
         var args = new List<string>
@@ -157,7 +171,7 @@ public partial class MainWindow : Window
             "-s", serial,
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
-            "--video-bit-rate", BitrateBox.Text.Trim()
+            "--video-bit-rate", bitrate
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
         if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
@@ -187,9 +201,13 @@ public partial class MainWindow : Window
                 }
             });
             startedProcess.Start();
-            DeviceStatus.Text = GamepadCheck.IsChecked == true
-                ? "Трансляция запущена. Режим геймпада UHID включён."
-                : "Трансляция запущена. Окно scrcpy появится отдельно.";
+            DeviceStatus.Text = gameMode
+                ? (GamepadCheck.IsChecked == true
+                    ? "Игровой режим запущен (1280 px / 60 FPS / 12M). Геймпад UHID включён."
+                    : "Игровой режим запущен (1280 px / 60 FPS / 12M).")
+                : (GamepadCheck.IsChecked == true
+                    ? "Трансляция запущена. Режим геймпада UHID включён."
+                    : "Трансляция запущена. Окно scrcpy появится отдельно.");
             SaveSettings();
         }
         catch (Exception ex)
@@ -312,7 +330,7 @@ public partial class MainWindow : Window
             BitrateBox.Text = s.Bitrate;
             AudioCheck.IsChecked = s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
-            GamepadCheck.IsChecked = s.Gamepad;
+            GamepadCheck.IsChecked = s.Gamepad;\n            GameModeCheck.IsChecked = s.GameMode;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
             _dark = s.Dark;
             ApplyTheme();
@@ -329,12 +347,12 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
-                GamepadCheck.IsChecked == true, ScaleSlider.Value, _dark);
+                GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
     }
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
-        bool Audio, bool ScreenOff, bool Gamepad, double Scale, bool Dark);
+        bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark);
 }
