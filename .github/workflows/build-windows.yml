@@ -1,0 +1,58 @@
+name: Build Phone Link for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'PhoneLink/**'
+      - 'installer/**'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Download official scrcpy release
+        shell: pwsh
+        run: |
+          $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/Genymobile/scrcpy/releases/latest'
+          $asset = $release.assets | Where-Object { $_.name -match 'win64.*\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw 'Could not find official scrcpy Windows 64-bit archive.' }
+          Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile scrcpy.zip
+          Expand-Archive scrcpy.zip -DestinationPath scrcpy-unpacked
+          $folder = Get-ChildItem scrcpy-unpacked -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path 'publish/scrcpy','publish/platform-tools' | Out-Null
+          Copy-Item "$($folder.FullName)/*" 'publish/scrcpy' -Recurse -Force
+          Copy-Item "$($folder.FullName)/adb.exe" 'publish/platform-tools/adb.exe' -Force
+          Get-ChildItem 'publish/scrcpy' | Select-Object Name
+
+      - name: Publish Phone Link
+        run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' installer/PhoneLink.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneLink-Setup
+          path: installer-output/PhoneLink-Setup.exe
+          if-no-files-found: error
