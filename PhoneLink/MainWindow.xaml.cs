@@ -415,7 +415,7 @@ public MainWindow()
             // на слабый CPU/GPU компьютера, а не максимальная детализация.
             maxSize = 1024;
             fps = 60;
-            bitrate = "6M";
+            bitrate = "8M";
         }
         else
         {
@@ -477,7 +477,7 @@ public MainWindow()
             }
             DeviceStatus.Text = gameMode
                 ? (GamepadCheck.IsChecked == true
-                    ? "Игровой режим: 1024 px / 60 FPS / 6M, минимальная буферизация. Геймпад UHID включён."
+                    ? "Игровой режим: 1024 px / 60 FPS / 8M, минимальная буферизация. Геймпад UHID включён."
                     : "Игровой режим: 1024 px / 60 FPS / 6M, минимальная буферизация.")
                 : (GamepadCheck.IsChecked == true
                     ? "Трансляция запущена. Режим геймпада UHID включён."
