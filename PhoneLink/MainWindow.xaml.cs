@@ -411,9 +411,11 @@ public MainWindow()
         string bitrate;
         if (gameMode)
         {
-            maxSize = 1280;
+            // Приоритет игрового режима — минимальная задержка и меньшая нагрузка
+            // на слабый CPU/GPU компьютера, а не максимальная детализация.
+            maxSize = 1024;
             fps = 60;
-            bitrate = "8M";
+            bitrate = "6M";
         }
         else
         {
@@ -435,7 +437,7 @@ public MainWindow()
             "--video-bit-rate", bitrate,
             // Небольшой буфер сглаживает неравномерную доставку кадров по USB,
             // сохраняя низкую задержку управления.
-            "--video-buffer=50",
+            gameMode ? "--video-buffer=0" : "--video-buffer=50",
             "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
@@ -467,10 +469,16 @@ public MainWindow()
                 }
             });
             startedProcess.Start();
+            if (gameMode)
+            {
+                // AboveNormal даёт потоку трансляции преимущество, не забирая
+                // у Windows критический приоритет High/Realtime.
+                try { startedProcess.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
+            }
             DeviceStatus.Text = gameMode
                 ? (GamepadCheck.IsChecked == true
-                    ? "Игровой режим запущен (1280 px / 60 FPS / 8M). Геймпад UHID включён."
-                    : "Игровой режим запущен (1280 px / 60 FPS / 8M).")
+                    ? "Игровой режим: 1024 px / 60 FPS / 6M, минимальная буферизация. Геймпад UHID включён."
+                    : "Игровой режим: 1024 px / 60 FPS / 6M, минимальная буферизация.")
                 : (GamepadCheck.IsChecked == true
                     ? "Трансляция запущена. Режим геймпада UHID включён."
                     : "Трансляция запущена. Окно scrcpy появится отдельно.");
