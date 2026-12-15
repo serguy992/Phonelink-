@@ -440,6 +440,7 @@ public MainWindow()
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
         if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
+        if (AlwaysOnTopCheck.IsChecked == true) args.Add("--always-on-top");
         if (GamepadCheck.IsChecked == true) args.Add("--gamepad=uhid");
 
         try
@@ -801,6 +802,7 @@ public MainWindow()
             BitrateBox.Text = s.Bitrate;
             AudioCheck.IsChecked = s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
+            AlwaysOnTopCheck.IsChecked = s.AlwaysOnTop;
             GamepadCheck.IsChecked = s.Gamepad;
             GameModeCheck.IsChecked = s.GameMode;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
@@ -819,12 +821,19 @@ public MainWindow()
             Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
-                GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark);
+                GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark,
+                AlwaysOnTopCheck.IsChecked == true);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
     }
 
+    private void WindowOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loadingSettings) SaveSettings();
+    }
+
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
-        bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark);
+        bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark,
+        bool AlwaysOnTop = false);
 }
