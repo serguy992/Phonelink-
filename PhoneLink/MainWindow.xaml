@@ -37,6 +37,13 @@
                     <StackPanel>
                         <TextBlock Text="ПОДКЛЮЧЕНИЕ ПО WI-FI" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
                         <TextBlock Text="Телефон и компьютер должны быть в одной сети Wi-Fi. На Android откройте Настройки → Для разработчиков → Беспроводная отладка и включите её." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Text="Автоматический поиск уже сопряжённых телефонов в этой Wi-Fi-сети:" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                        <DockPanel Margin="0,0,0,8">
+                            <Button Content="Найти устройства" DockPanel.Dock="Right" Padding="12,7" Margin="8,0,0,0" Click="WifiDiscover_Click"/>
+                            <ComboBox x:Name="WifiDiscoveredBox" Height="34" VerticalContentAlignment="Center" IsEditable="False"/>
+                        </DockPanel>
+                        <Button Content="Подключить найденное устройство" HorizontalAlignment="Left" Padding="12,7" Margin="0,0,0,10" Click="WifiConnectDiscovered_Click"/>
+                        <TextBlock Text="Если телефон ещё не сопряжён с этим компьютером, один раз выполните сопряжение по коду ниже. После этого поиск сможет находить его автоматически." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
                         <TextBlock Text="1. Сопряжение — адрес и порт из пункта «Сопряжение устройства с помощью кода»" TextWrapping="Wrap" Margin="0,0,0,5"/>
                         <TextBox x:Name="WifiPairEndpointBox" Text="" Padding="8" Margin="0,0,0,8" ToolTip="Например: 192.168.1.25:37123"/>
                         <DockPanel Margin="0,0,0,10">
