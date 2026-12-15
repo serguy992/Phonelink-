@@ -275,7 +275,7 @@ public MainWindow()
             // ADB mDNS обнаруживает сервисы беспроводной отладки Android.
             var output = await RunAdbControlAsync("mdns", "services");
             var discovered = new List<WifiDiscoveredDevice>();
-            foreach (var line in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var line in output.Split(new[] { (char)13, (char)10 }, StringSplitOptions.RemoveEmptyEntries))
             {
                 if (!line.Contains("_adb-tls-connect._tcp", StringComparison.OrdinalIgnoreCase))
                     continue;
