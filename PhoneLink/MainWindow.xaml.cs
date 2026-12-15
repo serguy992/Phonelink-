@@ -221,12 +221,12 @@ public MainWindow()
         var stderrTask = process.StandardError.ReadToEndAsync();
         try
         {
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
         }
         catch (TimeoutException)
         {
             try { process.Kill(entireProcessTree: true); } catch { }
-            throw new TimeoutException("ADB не ответил за 20 секунд. Проверьте сеть и повторите попытку.");
+            throw new TimeoutException("ADB не получил ответ за 60 секунд. Проверьте, что телефон и ПК в одной Wi-Fi-сети, беспроводная отладка включена, IP и порт введены с соответствующего экрана Android, а VPN или гостевая сеть не блокируют связь.");
         }
 
         await Task.WhenAll(stdoutTask, stderrTask);
@@ -253,7 +253,7 @@ public MainWindow()
             return;
         }
 
-        WifiStatus.Text = "Выполняется сопряжение… Не закрывайте окно.";
+        WifiStatus.Text = "Выполняется сопряжение… Это может занять до 60 секунд. Проверьте, что введены адрес и порт именно из окна сопряжения.";
         try
         {
             var output = await RunAdbControlAsync("pair", endpoint, code);
@@ -275,7 +275,7 @@ public MainWindow()
             return;
         }
 
-        WifiStatus.Text = "Подключаемся по Wi-Fi…";
+        WifiStatus.Text = "Подключаемся по Wi-Fi… Это может занять до 60 секунд. Используйте основной порт беспроводной отладки, а не порт сопряжения.";
         try
         {
             var output = await RunAdbControlAsync("connect", endpoint);
