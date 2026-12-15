@@ -267,6 +267,78 @@ public MainWindow()
         }
     }
 
+    private async void WifiDiscover_Click(object sender, RoutedEventArgs e)
+    {
+        WifiStatus.Text = "Ищем Android-устройства в локальной Wi-Fi-сети…";
+        try
+        {
+            // ADB mDNS обнаруживает сервисы беспроводной отладки Android.
+            var output = await RunAdbControlAsync("mdns", "services");
+            var discovered = new List<WifiDiscoveredDevice>();
+            foreach (var line in output.Split(new[] { '\\r', '\\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!line.Contains("_adb-tls-connect._tcp", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                var endpoint = parts.LastOrDefault(part => TryParseWifiEndpoint(part, out _));
+                if (endpoint == null) continue;
+
+                var name = parts.FirstOrDefault(part => part.StartsWith("adb-", StringComparison.OrdinalIgnoreCase))
+                    ?? "Android";
+                if (discovered.All(item => !string.Equals(item.Endpoint, endpoint, StringComparison.OrdinalIgnoreCase)))
+                    discovered.Add(new WifiDiscoveredDevice(name, endpoint));
+            }
+
+            WifiDiscoveredBox.ItemsSource = discovered;
+            if (discovered.Count > 0)
+            {
+                WifiDiscoveredBox.SelectedIndex = 0;
+                WifiStatus.Text = $"Найдено устройств: {discovered.Count}. Выберите телефон и нажмите «Подключить найденное устройство».";
+            }
+            else
+            {
+                WifiStatus.Text = "Устройства не найдены. Убедитесь, что телефон и ПК в одной Wi-Fi-сети, включена «Беспроводная отладка» и телефон уже сопряжён с этим ПК. Для первого подключения выполните сопряжение по коду ниже.";
+            }
+        }
+        catch (Exception ex)
+        {
+            WifiStatus.Text = "Не удалось выполнить поиск Wi-Fi-устройств: " + ex.Message;
+        }
+    }
+
+    private async void WifiConnectDiscovered_Click(object sender, RoutedEventArgs e)
+    {
+        if (WifiDiscoveredBox.SelectedItem is not WifiDiscoveredDevice device)
+        {
+            WifiStatus.Text = "Сначала нажмите «Найти устройства» и выберите найденный телефон.";
+            return;
+        }
+
+        WifiStatus.Text = $"Подключаемся к {device.Endpoint}…";
+        try
+        {
+            var output = await RunAdbControlAsync("connect", device.Endpoint);
+            if (output.Contains("unable to connect", StringComparison.OrdinalIgnoreCase) ||
+                output.Contains("failed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(output);
+
+            WifiStatus.Text = "Wi-Fi подключён: " + (string.IsNullOrWhiteSpace(output) ? device.Endpoint : output);
+            await RefreshDevicesAsync();
+            if (DeviceBox.Items.Contains(device.Endpoint))
+                DeviceBox.SelectedItem = device.Endpoint;
+        }
+        catch (Exception ex)
+        {
+            WifiStatus.Text = "Не удалось подключиться к найденному устройству: " + ex.Message;
+        }
+    }
+
+    private sealed record WifiDiscoveredDevice(string Name, string Endpoint)
+    {
+        public override string ToString() => $"{Name} — {Endpoint}";
+    }
+
     private async void WifiConnect_Click(object sender, RoutedEventArgs e)
     {
         if (!TryParseWifiEndpoint(WifiConnectEndpointBox.Text, out var endpoint))
