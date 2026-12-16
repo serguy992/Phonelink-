@@ -433,11 +433,11 @@ public MainWindow()
         bool isWifi = serial.Contains(':');
         if (isWifi && !gameMode)
         {
-            // 2.4 GHz Wi-Fi: reduce both frame size and network bitrate.
+            // Conservative 2.4 GHz Wi-Fi profile: lower decode/network load.
             // Keep the USB path and gaming profile unchanged.
-            maxSize = Math.Min(maxSize, 960);
-            fps = Math.Min(fps, 30);
-            bitrate = "3M";
+            maxSize = Math.Min(maxSize, 800);
+            fps = Math.Min(fps, 25);
+            bitrate = "2M";
         }
 
         var args = new List<string>
@@ -446,8 +446,8 @@ public MainWindow()
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
             "--video-bit-rate", bitrate,
-            // Disable extra buffering for Wi-Fi and gaming; preserve USB defaults.
-            (isWifi || gameMode) ? "--video-buffer=0" : "--video-buffer=50",
+            // A small Wi-Fi buffer absorbs packet jitter; USB keeps its existing value.
+            isWifi ? "--video-buffer=100" : (gameMode ? "--video-buffer=0" : "--video-buffer=50"),
             "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
