@@ -429,15 +429,22 @@ public MainWindow()
             bitrate = BitrateBox.Text.Trim();
         }
 
+        // Wi-Fi gets a lighter profile to reduce decoding load and latency.
+        bool isWifi = serial.Contains(':');
+        if (isWifi && !gameMode)
+        {
+            maxSize = Math.Min(maxSize, 1280);
+            fps = Math.Min(fps, 30);
+        }
+
         var args = new List<string>
         {
             "-s", serial,
             "--max-size", maxSize.ToString(),
             "--max-fps", fps.ToString(),
             "--video-bit-rate", bitrate,
-            // Небольшой буфер сглаживает неравномерную доставку кадров по USB,
-            // сохраняя низкую задержку управления.
-            gameMode ? "--video-buffer=0" : "--video-buffer=50",
+            // Disable extra buffering for Wi-Fi and gaming; preserve USB defaults.
+            (isWifi || gameMode) ? "--video-buffer=0" : "--video-buffer=50",
             "--video-codec=h264"
         };
         if (AudioCheck.IsChecked != true) args.Add("--no-audio");
@@ -478,7 +485,7 @@ public MainWindow()
             DeviceStatus.Text = gameMode
                 ? (GamepadCheck.IsChecked == true
                     ? "Игровой режим: 1024 px / 60 FPS / 8M, минимальная буферизация. Геймпад UHID включён."
-                    : "Игровой режим: 1024 px / 60 FPS / 6M, минимальная буферизация.")
+                    : "Игровой режим: 1024 px / 60 FPS / 8M, минимальная буферизация.")
                 : (GamepadCheck.IsChecked == true
                     ? "Трансляция запущена. Режим геймпада UHID включён."
                     : "Трансляция запущена. Окно scrcpy появится отдельно.");
