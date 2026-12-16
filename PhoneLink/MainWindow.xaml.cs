@@ -433,8 +433,11 @@ public MainWindow()
         bool isWifi = serial.Contains(':');
         if (isWifi && !gameMode)
         {
-            maxSize = Math.Min(maxSize, 1280);
+            // 2.4 GHz Wi-Fi: reduce both frame size and network bitrate.
+            // Keep the USB path and gaming profile unchanged.
+            maxSize = Math.Min(maxSize, 960);
             fps = Math.Min(fps, 30);
+            bitrate = "3M";
         }
 
         var args = new List<string>
