@@ -77,8 +77,9 @@ class CaptureService : Service() {
         }
         projection!!.registerCallback(projectionCallback!!, Handler(Looper.getMainLooper()))
         val metrics = resources.displayMetrics
-        val width = (metrics.widthPixels / 2) * 2
-        val height = (metrics.heightPixels / 2) * 2
+        val scale = minOf(1f, 1280f / maxOf(metrics.widthPixels, metrics.heightPixels))
+        val width = ((metrics.widthPixels * scale).toInt() / 2) * 2
+        val height = ((metrics.heightPixels * scale).toInt() / 2) * 2
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
