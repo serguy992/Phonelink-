@@ -103,7 +103,7 @@ class CaptureService : Service() {
 
     private fun acceptAndStream(width: Int, height: Int) {
         try {
-            server = ServerSocket(PORT, 1, InetAddress.getLoopbackAddress())
+            server = ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1"))
             while (running.get()) {
                 val client = server!!.accept()
                 client.tcpNoDelay = true
