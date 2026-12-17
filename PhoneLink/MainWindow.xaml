@@ -141,7 +141,7 @@
                     <Button Content="Подключить и показать экран" Padding="18,10" Background="#2864D8" Foreground="White" BorderBrush="#2864D8" FontWeight="SemiBold" Click="Connect_Click"/>
                 </StackPanel>
                 <TextBlock Text="Для USB включите «Отладку по USB». Для Wi-Fi используйте раздел беспроводной отладки. Подтвердите запрос на телефоне." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,18,0,0"/>
-                <TextBlock Text="Трансляция выполняется компонентом scrcpy. Его авторские права и лицензия сохраняются." TextWrapping="Wrap" Foreground="#778397" FontSize="10" Margin="0,7,0,0"/>
+                <TextBlock Text="Видео принимает встроенный модуль PhoneLink." TextWrapping="Wrap" Foreground="#778397" FontSize="10" Margin="0,7,0,0"/>
             </StackPanel>
         </Grid>
     </ScrollViewer>

@@ -1,0 +1,57 @@
+name: Build PhoneLink Android capture companion
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ feature/native-android-video ]
+    paths:
+      - 'PhoneLink.Android/**'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Locate Android command-line tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/android-tools.zip
+            mkdir -p /tmp/android-tools "$ANDROID_HOME/cmdline-tools/phonelink"
+            unzip -q /tmp/android-tools.zip -d /tmp/android-tools
+            cp -r /tmp/android-tools/cmdline-tools/* "$ANDROID_HOME/cmdline-tools/phonelink/"
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/phonelink/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
+          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build debug APK
+        run: gradle -p PhoneLink.Android :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneLink-Capture-debug
+          path: PhoneLink.Android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
