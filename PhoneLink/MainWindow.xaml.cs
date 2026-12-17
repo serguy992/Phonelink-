@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private Process? _streamProcess;
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
+    private CancellationTokenSource? _nativeConnectCts;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
     private bool _loadingSettings;
@@ -417,7 +418,7 @@ public MainWindow()
         try
         {
             DeviceStatus.Text = "Подготавливаем собственное подключение PhoneLink…";
-            await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183");
+            try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
             var install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
             if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
@@ -432,6 +433,8 @@ public MainWindow()
 
             var receiver = new NativeVideoReceiver(FfmpegPath);
             _nativeReceiver = receiver;
+            _nativeConnectCts = new CancellationTokenSource();
+            var connectToken = _nativeConnectCts.Token;
             receiver.FrameReady += (frame, width, height) =>
                 _videoWindow?.PresentFrame(frame, width, height);
             receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => DeviceStatus.Text = message);
@@ -439,23 +442,29 @@ public MainWindow()
             DeviceStatus.Text = "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android. PhoneLink подключится автоматически.";
             var deadline = DateTime.UtcNow.AddSeconds(90);
             Exception? lastError = null;
-            while (DateTime.UtcNow < deadline)
+            while (DateTime.UtcNow < deadline && !connectToken.IsCancellationRequested)
             {
                 try
                 {
-                    await receiver.StartAsync("127.0.0.1", 27183);
+                    await receiver.StartAsync("127.0.0.1", 27183, connectToken);
                     DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён. scrcpy не используется.";
                     SaveSettings();
                     return;
                 }
+                catch (OperationCanceledException) when (connectToken.IsCancellationRequested) { break; }
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    await Task.Delay(1000);
+                    await Task.Delay(1000, connectToken);
                 }
             }
 
+            if (connectToken.IsCancellationRequested) return;
             throw new TimeoutException("Не удалось получить видеопоток за 90 секунд. Убедитесь, что на телефоне разрешён захват экрана. " + lastError?.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            DeviceStatus.Text = "Трансляция остановлена.";
         }
         catch (Exception ex)
         {
@@ -476,6 +485,9 @@ public MainWindow()
         await _stopLock.WaitAsync();
         try
         {
+            var connectCts = _nativeConnectCts;
+            _nativeConnectCts = null;
+            try { connectCts?.Cancel(); } catch { }
             var receiver = _nativeReceiver;
             _nativeReceiver = null;
             if (receiver != null)
@@ -483,6 +495,7 @@ public MainWindow()
                 await receiver.StopAsync();
                 await receiver.DisposeAsync();
             }
+            connectCts?.Dispose();
 
             var window = _videoWindow;
             _videoWindow = null;
