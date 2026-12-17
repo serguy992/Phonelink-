@@ -14,6 +14,8 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import java.io.DataOutputStream
 import java.net.ServerSocket
@@ -37,6 +39,7 @@ class CaptureService : Service() {
 
     private val running = AtomicBoolean(false)
     private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
     private var server: ServerSocket? = null
@@ -65,6 +68,14 @@ class CaptureService : Service() {
     private fun startCapture(resultCode: Int, data: Intent) {
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
+        // Android 14+ requires a callback to be registered before creating the virtual display.
+        projectionCallback = object : MediaProjection.Callback() {
+            override fun onStop() {
+                running.set(false)
+                stopSelf()
+            }
+        }
+        projection!!.registerCallback(projectionCallback!!, Handler(Looper.getMainLooper()))
         val metrics = resources.displayMetrics
         val width = (metrics.widthPixels / 2) * 2
         val height = (metrics.heightPixels / 2) * 2
@@ -154,6 +165,7 @@ class CaptureService : Service() {
         running.set(false)
         try { server?.close() } catch (_: Exception) { }
         try { display?.release() } catch (_: Exception) { }
+        try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
         try { encoder?.stop(); encoder?.release() } catch (_: Exception) { }
         super.onDestroy()
