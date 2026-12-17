@@ -437,13 +437,16 @@ public MainWindow()
                 _videoWindow?.PresentFrame(frame, width, height);
             receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => DeviceStatus.Text = message);
 
-            DeviceStatus.Text = "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android. PhoneLink подключится автоматически.";
+            DeviceStatus.Text = "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.";
             var deadline = DateTime.UtcNow.AddSeconds(90);
             Exception? lastError = null;
+            var attempt = 0;
             while (DateTime.UtcNow < deadline && !connectToken.IsCancellationRequested)
             {
+                attempt++;
                 try
                 {
+                    DeviceStatus.Text = $"Подключаемся к видеосерверу телефона… попытка {attempt}.";
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
                     DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён.";
                     SaveSettings();
@@ -453,6 +456,7 @@ public MainWindow()
                 catch (Exception ex)
                 {
                     lastError = ex;
+                    DeviceStatus.Text = $"Нет видеопотока (попытка {attempt}): {ex.Message}";
                     await Task.Delay(1000, connectToken);
                 }
             }
