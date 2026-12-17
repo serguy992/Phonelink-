@@ -1,0 +1,149 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+
+namespace PhoneLink;
+
+/// <summary>Receives PhoneLink PLNK/H.264 packets and decodes them with the bundled FFmpeg binary.</summary>
+public sealed class NativeVideoReceiver : IAsyncDisposable
+{
+    private readonly string _ffmpegPath;
+    private Process? _decoder;
+    private TcpClient? _client;
+    private CancellationTokenSource? _stop;
+    private Task? _receiveTask;
+    private Task? _decodeTask;
+    private int _width;
+    private int _height;
+
+    public event Action<byte[], int, int>? FrameReady;
+    public event Action<string>? StatusChanged;
+
+    public NativeVideoReceiver(string ffmpegPath) => _ffmpegPath = ffmpegPath;
+
+    public async Task StartAsync(string host, int port, CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(_ffmpegPath))
+            throw new FileNotFoundException("Не найден встроенный декодер PhoneLink (ffmpeg.exe).", _ffmpegPath);
+
+        await StopAsync();
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 1 << 20 };
+        await _client.ConnectAsync(host, port, _stop.Token);
+        var stream = _client.GetStream();
+
+        var magic = new byte[4];
+        await ReadExactlyAsync(stream, magic, _stop.Token);
+        if (magic[0] != 0x50 || magic[1] != 0x4c || magic[2] != 0x4e || magic[3] != 0x4b)
+            throw new InvalidDataException("Телефон прислал неизвестный формат видеопотока (нет PLNK).");
+
+        var version = await ReadInt32Async(stream, _stop.Token);
+        _width = await ReadInt32Async(stream, _stop.Token);
+        _height = await ReadInt32Async(stream, _stop.Token);
+        if (version != 1 || _width is < 2 or > 8192 || _height is < 2 or > 8192)
+            throw new InvalidDataException($"Некорректный заголовок видеопотока: версия {version}, {_width}x{_height}.");
+
+        var start = new ProcessStartInfo(_ffmpegPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0", "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgra", "-vsync", "0", "pipe:1" })
+            start.ArgumentList.Add(arg);
+
+        _decoder = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить H.264 декодер.");
+        _decodeTask = ReadDecodedFramesAsync(_decoder, _stop.Token);
+        _receiveTask = ReceivePacketsAsync(stream, _decoder, _stop.Token);
+        StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}.");
+    }
+
+    private async Task ReceivePacketsAsync(NetworkStream stream, Process decoder, CancellationToken token)
+    {
+        try
+        {
+            var header = new byte[16];
+            while (!token.IsCancellationRequested)
+            {
+                await ReadExactlyAsync(stream, header, token);
+                var length = ReadInt32(header, 12);
+                if (length <= 0 || length > 16 * 1024 * 1024)
+                    throw new InvalidDataException($"Некорректный размер H.264 пакета: {length} байт.");
+                var payload = new byte[length];
+                await ReadExactlyAsync(stream, payload, token);
+                await decoder.StandardInput.BaseStream.WriteAsync(payload, token);
+                await decoder.StandardInput.BaseStream.FlushAsync(token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (EndOfStreamException) { StatusChanged?.Invoke("Телефон закрыл видеопоток."); }
+        catch (Exception ex) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Ошибка приёма видео: " + ex.Message); }
+        finally
+        {
+            try { decoder.StandardInput.Close(); } catch { }
+        }
+    }
+
+    private async Task ReadDecodedFramesAsync(Process decoder, CancellationToken token)
+    {
+        try
+        {
+            var frameSize = checked(_width * _height * 4);
+            var buffer = new byte[frameSize];
+            var output = decoder.StandardOutput.BaseStream;
+            while (!token.IsCancellationRequested)
+            {
+                await ReadExactlyAsync(output, buffer, token);
+                FrameReady?.Invoke(buffer, _width, _height);
+                buffer = new byte[frameSize];
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (EndOfStreamException) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Декодер завершил видеопоток."); }
+        catch (Exception ex) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Ошибка декодирования H.264: " + ex.Message); }
+    }
+
+    private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var count = await stream.ReadAsync(buffer.AsMemory(offset), token);
+            if (count == 0) throw new EndOfStreamException();
+            offset += count;
+        }
+    }
+
+    private static async Task<int> ReadInt32Async(Stream stream, CancellationToken token)
+    {
+        var bytes = new byte[4];
+        await ReadExactlyAsync(stream, bytes, token);
+        return ReadInt32(bytes, 0);
+    }
+
+    private static int ReadInt32(byte[] bytes, int offset) =>
+        (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+
+    public async Task StopAsync()
+    {
+        var stop = _stop;
+        _stop = null;
+        if (stop != null) { stop.Cancel(); stop.Dispose(); }
+        try { _client?.Close(); } catch { }
+        _client = null;
+        var decoder = _decoder;
+        _decoder = null;
+        if (decoder != null)
+        {
+            try { if (!decoder.HasExited) decoder.Kill(true); } catch { }
+            decoder.Dispose();
+        }
+        if (_receiveTask != null) { try { await _receiveTask; } catch { } }
+        if (_decodeTask != null) { try { await _decodeTask; } catch { } }
+        _receiveTask = null;
+        _decodeTask = null;
+    }
+
+    public async ValueTask DisposeAsync() => await StopAsync();
+}
