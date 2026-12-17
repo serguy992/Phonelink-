@@ -15,7 +15,6 @@ public partial class MainWindow : Window
     private readonly string _settingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PhoneLink", "settings.json");
-    private Process? _streamProcess;
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
     private CancellationTokenSource? _nativeConnectCts;
@@ -58,9 +57,8 @@ public MainWindow()
 
     private async Task RefreshDevicesAsync()
     {
-        // Не запускаем опрос ADB параллельно с видеопотоком scrcpy:
-        // это лишняя нагрузка на USB/ADB во время трансляции.
-        if (_nativeReceiver != null || _streamProcess is { HasExited: false }) return;
+        // Avoid polling ADB while the native video receiver is active.
+        if (_nativeReceiver != null) return;
         if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
@@ -427,7 +425,7 @@ public MainWindow()
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
                 "com.phonelink.capture/.MainActivity");
 
-            _videoWindow = new NativeVideoWindow();
+            _videoWindow = new NativeVideoWindow { Topmost = AlwaysOnTopCheck.IsChecked == true };
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
@@ -447,7 +445,7 @@ public MainWindow()
                 try
                 {
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
-                    DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён. scrcpy не используется.";
+                    DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён.";
                     SaveSettings();
                     return;
                 }
@@ -502,13 +500,6 @@ public MainWindow()
             if (window != null && window.IsVisible)
                 await Dispatcher.InvokeAsync(() => window.Close());
 
-            var process = _streamProcess;
-            _streamProcess = null;
-            if (process != null)
-            {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-                process.Dispose();
-            }
         }
         finally
         {
@@ -804,6 +795,7 @@ public MainWindow()
 
     private void WindowOption_Changed(object sender, RoutedEventArgs e)
     {
+        if (_videoWindow != null) _videoWindow.Topmost = AlwaysOnTopCheck.IsChecked == true;
         if (!_loadingSettings) SaveSettings();
     }
 
