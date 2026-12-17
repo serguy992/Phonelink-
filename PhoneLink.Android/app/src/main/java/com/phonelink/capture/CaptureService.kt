@@ -43,7 +43,7 @@ class CaptureService : Service() {
     private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
-    private var server: ServerSocket? = null
+    @Volatile private var server: ServerSocket? = null
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
 
@@ -180,6 +180,8 @@ class CaptureService : Service() {
         activeClient = null
         try { server?.close() } catch (_: Exception) { }
         server = null
+        try { worker?.interrupt(); worker?.join(1000) } catch (_: Exception) { }
+        worker = null
         try { display?.release() } catch (_: Exception) { }
         try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
