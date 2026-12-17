@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.os.ParcelFileDescriptor
 import java.io.DataOutputStream
 import java.net.ServerSocket
@@ -36,6 +37,9 @@ class CaptureService : Service() {
         const val EXTRA_RESULT_DATA = "resultData"
         private const val PORT = 27183
         private const val CHANNEL = "phonelink_capture"
+        const val ACTION_STATUS = "com.phonelink.capture.STATUS"
+        const val EXTRA_STATUS = "status"
+        private const val TAG = "PhoneLinkCapture"
     }
 
     private val running = AtomicBoolean(false)
@@ -62,8 +66,15 @@ class CaptureService : Service() {
         else intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent
         if (data == null || resultCode == 0) { stopSelf(); return START_NOT_STICKY }
         try {
+            sendStatus("Разрешение получено. Запускаем видеокодер…")
             startCapture(resultCode, data)
-        } catch (_: Exception) { stopSelf() }
+            sendStatus("Захват активен. Ожидаю подключение компьютера на порту 27183.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Не удалось запустить захват экрана", e)
+            sendStatus("ОШИБКА запуска захвата: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}")
+            updateNotification("Ошибка запуска: ${e.message ?: e.javaClass.simpleName}")
+            stopCaptureResources()
+        }
         return START_NOT_STICKY
     }
 
@@ -112,14 +123,20 @@ class CaptureService : Service() {
                 try {
                     client.tcpNoDelay = true
                     client.use { streamTo(it, width, height) }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
+                    sendStatus("Ошибка передачи: ${e.message ?: e.javaClass.simpleName}")
                     // A disconnected PC client must not permanently kill the capture listener.
                 } finally {
                     activeClient = null
                 }
             }
-        } catch (_: Exception) {
-            // Closing the listener is the normal way to stop the accept loop.
+        } catch (e: Exception) {
+            if (running.get()) {
+                Log.e(TAG, "Не удалось открыть TCP-сервер на порту $PORT", e)
+                sendStatus("ОШИБКА TCP-сервера: ${e.message ?: e.javaClass.simpleName}")
+                updateNotification("Ошибка TCP-сервера")
+            }
         }
     }
 
@@ -165,6 +182,32 @@ class CaptureService : Service() {
         val bytes = ByteArray(size)
         data.get(bytes)
         out.write(bytes)
+    }
+
+    private fun sendStatus(message: String) {
+        sendBroadcast(Intent(ACTION_STATUS).setPackage(packageName).putExtra(EXTRA_STATUS, message))
+    }
+
+    private fun updateNotification(message: String) {
+        val notification = Notification.Builder(this, CHANNEL)
+            .setContentTitle("PhoneLink")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.presence_video_online)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(1, notification)
+    }
+
+    private fun stopCaptureResources() {
+        running.set(false)
+        try { activeClient?.close() } catch (_: Exception) { }
+        try { server?.close() } catch (_: Exception) { }
+        try { display?.release() } catch (_: Exception) { }
+        try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
+        try { projection?.stop() } catch (_: Exception) { }
+        try { encoder?.stop(); encoder?.release() } catch (_: Exception) { }
+        display = null
+        projection = null
+        encoder = null
     }
 
     private fun createNotificationChannel() {
