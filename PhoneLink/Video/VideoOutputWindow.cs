@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -9,14 +10,21 @@ namespace PhoneLink.Video;
 
 /// <summary>
 /// Owns the PhoneLink video surface. Decoders submit tightly packed BGRA32
-/// frames through PresentFrame; UI updates are marshalled to the WPF thread.
+/// frames through PresentFrame. A single latest-frame mailbox prevents the
+/// WPF dispatcher queue from growing when decoding is faster than rendering.
 /// </summary>
 public sealed class VideoOutputWindow : Window
 {
     private readonly Image _image;
+    private readonly object _frameLock = new();
     private WriteableBitmap? _bitmap;
+    private byte[]? _pendingFrame;
+    private int _pendingWidth;
+    private int _pendingHeight;
     private int _frameWidth;
     private int _frameHeight;
+    private bool _renderQueued;
+    private bool _disposed;
 
     public VideoOutputWindow()
     {
@@ -29,21 +37,71 @@ public sealed class VideoOutputWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         _image = new Image { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
         Content = _image;
+        Closed += (_, _) => Dispose();
     }
 
     /// <summary>
-    /// Presents one BGRA32 frame. The caller retains ownership of its array.
-    /// Frames with invalid dimensions or payload sizes are rejected.
+    /// Copies and queues a BGRA32 frame. The producer may immediately reuse
+    /// its input buffer after this method returns.
     /// </summary>
-    public void PresentFrame(byte[] bgra, int width, int height)
+    public void PresentFrame(ReadOnlySpan<byte> bgra, int width, int height)
     {
-        ArgumentNullException.ThrowIfNull(bgra);
-        if (width <= 0 || height <= 0 || (long)width * height * 4 != bgra.LongLength)
+        if (width <= 0 || height <= 0 || width > 8192 || height > 8192)
+            throw new ArgumentOutOfRangeException(nameof(width), "Invalid video frame dimensions.");
+
+        int length = checked(width * height * 4);
+        if (bgra.Length != length)
             throw new ArgumentException("Frame dimensions do not match its BGRA32 buffer.", nameof(bgra));
 
-        byte[] snapshot = (byte[])bgra.Clone();
-        Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+        byte[] copy = ArrayPool<byte>.Shared.Rent(length);
+        bgra.CopyTo(copy);
+
+        bool schedule;
+        lock (_frameLock)
         {
+            if (_disposed)
+            {
+                ArrayPool<byte>.Shared.Return(copy);
+                return;
+            }
+
+            if (_pendingFrame is not null)
+                ArrayPool<byte>.Shared.Return(_pendingFrame);
+
+            _pendingFrame = copy;
+            _pendingWidth = width;
+            _pendingHeight = height;
+            schedule = !_renderQueued;
+            _renderQueued = true;
+        }
+
+        if (schedule)
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(RenderLatestFrame));
+    }
+
+    private void RenderLatestFrame()
+    {
+        byte[]? frame;
+        int width;
+        int height;
+
+        lock (_frameLock)
+        {
+            frame = _pendingFrame;
+            width = _pendingWidth;
+            height = _pendingHeight;
+            _pendingFrame = null;
+            _renderQueued = false;
+        }
+
+        if (frame is null)
+            return;
+
+        try
+        {
+            if (_disposed || !IsVisible && !IsLoaded)
+                return;
+
             if (_bitmap is null || width != _frameWidth || height != _frameHeight)
             {
                 _frameWidth = width;
@@ -52,7 +110,27 @@ public sealed class VideoOutputWindow : Window
                 _image.Source = _bitmap;
             }
 
-            _bitmap.WritePixels(new Int32Rect(0, 0, width, height), snapshot, width * 4, 0);
-        }));
+            _bitmap.WritePixels(new Int32Rect(0, 0, width, height), frame, width * 4, 0);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+        }
+    }
+
+    private void Dispose()
+    {
+        byte[]? pending;
+        lock (_frameLock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            pending = _pendingFrame;
+            _pendingFrame = null;
+        }
+
+        if (pending is not null)
+            ArrayPool<byte>.Shared.Return(pending);
     }
 }
