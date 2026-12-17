@@ -389,33 +389,40 @@ public MainWindow()
         SaveSettings();
     }
 
+    private void SetConnectionStatus(string message)
+    {
+        if (ConnectionStatus != null) ConnectionStatus.Text = message;
+        if (DeviceStatus != null) DeviceStatus.Text = message;
+        if (WifiStatus != null) WifiStatus.Text = message;
+    }
+
     private async void Connect_Click(object sender, RoutedEventArgs e)
     {
         if (_nativeReceiver != null)
         {
-            DeviceStatus.Text = "Собственный видеоприёмник уже запущен.";
+            SetConnectionStatus( "Собственный видеоприёмник уже запущен.");
             return;
         }
         if (DeviceBox.SelectedItem is not string serial)
         {
-            DeviceStatus.Text = "Сначала подключите телефон и нажмите «Обновить».";
+            SetConnectionStatus( "Сначала подключите телефон и нажмите «Обновить».");
             _ = RefreshDevicesAsync();
             return;
         }
         if (!File.Exists(CaptureApkPath))
         {
-            DeviceStatus.Text = "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.";
+            SetConnectionStatus( "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.");
             return;
         }
         if (!File.Exists(FfmpegPath))
         {
-            DeviceStatus.Text = "Не найден встроенный H.264-декодер ffmpeg.exe. Переустановите Phone Link.";
+            SetConnectionStatus( "Не найден встроенный H.264-декодер ffmpeg.exe. Переустановите Phone Link.");
             return;
         }
 
         try
         {
-            DeviceStatus.Text = "Подготавливаем собственное подключение PhoneLink…";
+            SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
             var install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
@@ -435,9 +442,9 @@ public MainWindow()
             var connectToken = _nativeConnectCts.Token;
             receiver.FrameReady += (frame, width, height) =>
                 _videoWindow?.PresentFrame(frame, width, height);
-            receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => DeviceStatus.Text = message);
+            receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => SetConnectionStatus( message));
 
-            DeviceStatus.Text = "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.";
+            SetConnectionStatus( "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.");
             var deadline = DateTime.UtcNow.AddSeconds(90);
             Exception? lastError = null;
             var attempt = 0;
@@ -446,9 +453,9 @@ public MainWindow()
                 attempt++;
                 try
                 {
-                    DeviceStatus.Text = $"Подключаемся к видеосерверу телефона… попытка {attempt}.";
+                    SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
-                    DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён.";
+                    SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
                     SaveSettings();
                     return;
                 }
@@ -456,7 +463,7 @@ public MainWindow()
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    DeviceStatus.Text = $"Нет видеопотока (попытка {attempt}): {ex.Message}";
+                    SetConnectionStatus( $"Нет видеопотока (попытка {attempt}): {ex.Message}");
                     await Task.Delay(1000, connectToken);
                 }
             }
@@ -466,12 +473,12 @@ public MainWindow()
         }
         catch (OperationCanceledException)
         {
-            DeviceStatus.Text = "Трансляция остановлена.";
+            SetConnectionStatus( "Трансляция остановлена.");
         }
         catch (Exception ex)
         {
             await StopStreamAsync();
-            DeviceStatus.Text = "Не удалось запустить собственный видеоприёмник: " + ex.Message;
+            SetConnectionStatus( "Не удалось запустить собственный видеоприёмник: " + ex.Message);
         }
     }
 
