@@ -44,6 +44,7 @@ class CaptureService : Service() {
     private var display: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
     private var server: ServerSocket? = null
+    @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -86,7 +87,7 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
         encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -103,14 +104,23 @@ class CaptureService : Service() {
 
     private fun acceptAndStream(width: Int, height: Int) {
         try {
-            server = ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1"))
+            val listener = ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1"))
+            server = listener
             while (running.get()) {
-                val client = server!!.accept()
-                client.tcpNoDelay = true
-                streamTo(client, width, height)
-                client.close()
+                val client = listener.accept()
+                activeClient = client
+                try {
+                    client.tcpNoDelay = true
+                    client.use { streamTo(it, width, height) }
+                } catch (_: Exception) {
+                    // A disconnected PC client must not permanently kill the capture listener.
+                } finally {
+                    activeClient = null
+                }
             }
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+            // Closing the listener is the normal way to stop the accept loop.
+        }
     }
 
     private fun streamTo(socket: Socket, width: Int, height: Int) {
@@ -166,7 +176,10 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         running.set(false)
+        try { activeClient?.close() } catch (_: Exception) { }
+        activeClient = null
         try { server?.close() } catch (_: Exception) { }
+        server = null
         try { display?.release() } catch (_: Exception) { }
         try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
