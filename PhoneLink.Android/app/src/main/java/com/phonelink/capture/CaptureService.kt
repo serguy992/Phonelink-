@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import java.io.DataOutputStream
 import java.net.ServerSocket
+import java.net.InetAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -102,7 +103,7 @@ class CaptureService : Service() {
 
     private fun acceptAndStream(width: Int, height: Int) {
         try {
-            server = ServerSocket(PORT)
+            server = ServerSocket(PORT, 1, InetAddress.getLoopbackAddress())
             while (running.get()) {
                 val client = server!!.accept()
                 client.tcpNoDelay = true
