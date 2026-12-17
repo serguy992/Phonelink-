@@ -136,7 +136,8 @@ class CaptureService : Service() {
                         val frame = buffer.duplicate()
                         frame.position(info.offset)
                         frame.limit(info.offset + info.size)
-                        val flags = if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) 2 else 0
+                        val flags = (if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) 1 else 0) or
+                            (if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) 2 else 0)
                         writePacket(output, flags, info.presentationTimeUs, frame.slice())
                     }
                     codec.releaseOutputBuffer(index, false)
