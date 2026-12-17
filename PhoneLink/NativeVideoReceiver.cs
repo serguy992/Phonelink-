@@ -54,6 +54,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             start.ArgumentList.Add(arg);
 
         _decoder = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить H.264 декодер.");
+        _ = _decoder.StandardError.ReadToEndAsync(); // Drain diagnostics so FFmpeg cannot block on a full stderr pipe.
         _decodeTask = ReadDecodedFramesAsync(_decoder, _stop.Token);
         _receiveTask = ReceivePacketsAsync(stream, _decoder, _stop.Token);
         StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}.");
