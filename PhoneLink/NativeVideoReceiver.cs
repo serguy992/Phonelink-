@@ -32,14 +32,28 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         await _client.ConnectAsync(host, port, _stop.Token);
         var stream = _client.GetStream();
 
+        using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        headerTimeout.CancelAfter(TimeSpan.FromSeconds(5));
         var magic = new byte[4];
-        await ReadExactlyAsync(stream, magic, _stop.Token);
+        try { await ReadExactlyAsync(stream, magic, headerTimeout.Token); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Компьютер подключился к телефону, но телефон не прислал заголовок PLNK за 5 секунд. Проверьте запуск видеосервера на телефоне.");
+        }
         if (magic[0] != 0x50 || magic[1] != 0x4c || magic[2] != 0x4e || magic[3] != 0x4b)
             throw new InvalidDataException("Телефон прислал неизвестный формат видеопотока (нет PLNK).");
 
-        var version = await ReadInt32Async(stream, _stop.Token);
-        _width = await ReadInt32Async(stream, _stop.Token);
-        _height = await ReadInt32Async(stream, _stop.Token);
+        int version;
+        try
+        {
+            version = await ReadInt32Async(stream, headerTimeout.Token);
+            _width = await ReadInt32Async(stream, headerTimeout.Token);
+            _height = await ReadInt32Async(stream, headerTimeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Телефон прислал неполный заголовок видеопотока (PLNK).");
+        }
         if (version != 1 || _width is < 2 or > 8192 || _height is < 2 or > 8192)
             throw new InvalidDataException($"Некорректный заголовок видеопотока: версия {version}, {_width}x{_height}.");
 
