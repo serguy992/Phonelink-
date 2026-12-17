@@ -40,7 +40,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          set +o pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+          set -o pipefail
           sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -70,7 +72,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Rename-Item 'publish/app-debug.apk' 'PhoneLink.Capture.apk'
-          Move-Item 'PhoneLink.Capture.apk' 'publish/PhoneLink.Capture.apk'
           Invoke-WebRequest 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile platform-tools.zip
           Expand-Archive platform-tools.zip -DestinationPath platform-tools-unpacked
           New-Item -ItemType Directory -Force -Path 'publish/platform-tools' | Out-Null
