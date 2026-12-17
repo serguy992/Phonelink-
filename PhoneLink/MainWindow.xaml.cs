@@ -16,6 +16,8 @@ public partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PhoneLink", "settings.json");
     private Process? _streamProcess;
+    private NativeVideoReceiver? _nativeReceiver;
+    private NativeVideoWindow? _videoWindow;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
     private bool _loadingSettings;
@@ -48,7 +50,8 @@ public MainWindow()
     }
 
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
-    private string ScrcpyPath => Path.Combine(_baseDir, "scrcpy", "scrcpy.exe");
+    private string FfmpegPath => Path.Combine(_baseDir, "ffmpeg.exe");
+    private string CaptureApkPath => Path.Combine(_baseDir, "PhoneLink.Capture.apk");
 
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
@@ -56,7 +59,7 @@ public MainWindow()
     {
         // Не запускаем опрос ADB параллельно с видеопотоком scrcpy:
         // это лишняя нагрузка на USB/ADB во время трансляции.
-        if (_streamProcess is { HasExited: false }) return;
+        if (_nativeReceiver != null || _streamProcess is { HasExited: false }) return;
         if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
@@ -387,16 +390,11 @@ public MainWindow()
         SaveSettings();
     }
 
-    private void Connect_Click(object sender, RoutedEventArgs e)
+    private async void Connect_Click(object sender, RoutedEventArgs e)
     {
-        if (_streamProcess is { HasExited: false })
+        if (_nativeReceiver != null)
         {
-            DeviceStatus.Text = "Трансляция уже запущена.";
-            return;
-        }
-        if (!File.Exists(ScrcpyPath))
-        {
-            DeviceStatus.Text = "Не найдены файлы scrcpy. Переустановите программу.";
+            DeviceStatus.Text = "Собственный видеоприёмник уже запущен.";
             return;
         }
         if (DeviceBox.SelectedItem is not string serial)
@@ -405,100 +403,64 @@ public MainWindow()
             _ = RefreshDevicesAsync();
             return;
         }
-        var gameMode = GameModeCheck.IsChecked == true;
-        int maxSize;
-        int fps;
-        string bitrate;
-        if (gameMode)
+        if (!File.Exists(CaptureApkPath))
         {
-            // Приоритет игрового режима — минимальная задержка и меньшая нагрузка
-            // на слабый CPU/GPU компьютера, а не максимальная детализация.
-            maxSize = 1024;
-            fps = 60;
-            bitrate = "8M";
+            DeviceStatus.Text = "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.";
+            return;
         }
-        else
+        if (!File.Exists(FfmpegPath))
         {
-            if (!int.TryParse(MaxSizeBox.Text, out maxSize) || maxSize < 480 || maxSize > 4096 ||
-                !int.TryParse(FpsBox.Text, out fps) || fps < 5 || fps > 120 ||
-                string.IsNullOrWhiteSpace(BitrateBox.Text))
-            {
-                DeviceStatus.Text = "Проверьте параметры качества: разрешение, FPS и битрейт.";
-                return;
-            }
-            bitrate = BitrateBox.Text.Trim();
+            DeviceStatus.Text = "Не найден встроенный H.264-декодер ffmpeg.exe. Переустановите Phone Link.";
+            return;
         }
-
-        // Wi-Fi gets a lighter profile to reduce decoding load and latency.
-        bool isWifi = serial.Contains(':');
-        if (isWifi && !gameMode)
-        {
-            // Conservative 2.4 GHz Wi-Fi profile: lower decode/network load.
-            // Keep the USB path and gaming profile unchanged.
-            maxSize = Math.Min(maxSize, 800);
-            fps = Math.Min(fps, 25);
-            bitrate = "2M";
-        }
-
-        var args = new List<string>
-        {
-            "-s", serial,
-            "--max-size", maxSize.ToString(),
-            "--max-fps", fps.ToString(),
-            "--video-bit-rate", bitrate,
-            // A small Wi-Fi buffer absorbs packet jitter; USB keeps its existing value.
-            isWifi ? "--video-buffer=100" : (gameMode ? "--video-buffer=0" : "--video-buffer=50"),
-            "--video-codec=h264"
-        };
-        if (AudioCheck.IsChecked != true) args.Add("--no-audio");
-        if (ScreenOffCheck.IsChecked == true) args.Add("--turn-screen-off");
-        if (AlwaysOnTopCheck.IsChecked == true) args.Add("--always-on-top");
-        if (GamepadCheck.IsChecked == true) args.Add("--gamepad=uhid");
 
         try
         {
-            _streamProcess = new Process
+            DeviceStatus.Text = "Подготавливаем собственное подключение PhoneLink…";
+            await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183");
+            await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
+            var install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
+            if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(install);
+
+            await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
+                "com.phonelink.capture/.MainActivity");
+
+            _videoWindow = new NativeVideoWindow();
+            _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
+            _videoWindow.Show();
+
+            var receiver = new NativeVideoReceiver(FfmpegPath);
+            _nativeReceiver = receiver;
+            receiver.FrameReady += (frame, width, height) =>
+                _videoWindow?.PresentFrame(frame, width, height);
+            receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => DeviceStatus.Text = message);
+
+            DeviceStatus.Text = "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android. PhoneLink подключится автоматически.";
+            var deadline = DateTime.UtcNow.AddSeconds(90);
+            Exception? lastError = null;
+            while (DateTime.UtcNow < deadline)
             {
-                StartInfo = new ProcessStartInfo(ScrcpyPath)
+                try
                 {
-                    WorkingDirectory = Path.GetDirectoryName(ScrcpyPath)!,
-                    UseShellExecute = false,
-                    CreateNoWindow = false
+                    await receiver.StartAsync("127.0.0.1", 27183);
+                    DeviceStatus.Text = "Собственный видеоприёмник PhoneLink подключён. scrcpy не используется.";
+                    SaveSettings();
+                    return;
                 }
-            };
-            foreach (var arg in args) _streamProcess.StartInfo.ArgumentList.Add(arg);
-            var startedProcess = _streamProcess;
-            startedProcess.EnableRaisingEvents = true;
-            startedProcess.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
-            {
-                if (ReferenceEquals(_streamProcess, startedProcess))
+                catch (Exception ex)
                 {
-                    _streamProcess = null;
-                    DeviceStatus.Text = "Трансляция завершена.";
-                    startedProcess.Dispose();
+                    lastError = ex;
+                    await Task.Delay(1000);
                 }
-            });
-            startedProcess.Start();
-            if (gameMode)
-            {
-                // AboveNormal даёт потоку трансляции преимущество, не забирая
-                // у Windows критический приоритет High/Realtime.
-                try { startedProcess.PriorityClass = ProcessPriorityClass.AboveNormal; } catch { }
             }
-            DeviceStatus.Text = gameMode
-                ? (GamepadCheck.IsChecked == true
-                    ? "Игровой режим: 1024 px / 60 FPS / 8M, минимальная буферизация. Геймпад UHID включён."
-                    : "Игровой режим: 1024 px / 60 FPS / 8M, минимальная буферизация.")
-                : (GamepadCheck.IsChecked == true
-                    ? "Трансляция запущена. Режим геймпада UHID включён."
-                    : "Трансляция запущена. Окно scrcpy появится отдельно.");
-            SaveSettings();
+
+            throw new TimeoutException("Не удалось получить видеопоток за 90 секунд. Убедитесь, что на телефоне разрешён захват экрана. " + lastError?.Message);
         }
         catch (Exception ex)
         {
-            _streamProcess?.Dispose();
-            _streamProcess = null;
-            DeviceStatus.Text = "Не удалось запустить трансляцию: " + ex.Message;
+            await StopStreamAsync();
+            DeviceStatus.Text = "Не удалось запустить собственный видеоприёмник: " + ex.Message;
         }
     }
 
@@ -514,43 +476,24 @@ public MainWindow()
         await _stopLock.WaitAsync();
         try
         {
+            var receiver = _nativeReceiver;
+            _nativeReceiver = null;
+            if (receiver != null)
+            {
+                await receiver.StopAsync();
+                await receiver.DisposeAsync();
+            }
+
+            var window = _videoWindow;
+            _videoWindow = null;
+            if (window != null && window.IsVisible)
+                await Dispatcher.InvokeAsync(() => window.Close());
+
             var process = _streamProcess;
             _streamProcess = null;
-            if (process == null) return;
-
-            try
+            if (process != null)
             {
-                if (!process.HasExited)
-                {
-                    // Сначала просим окно scrcpy закрыться штатно, чтобы оно успело
-                    // выполнить собственную очистку на Android.
-                    process.CloseMainWindow();
-                    try
-                    {
-                        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
-                    }
-                    catch (TimeoutException)
-                    {
-                        if (!process.HasExited) process.Kill(entireProcessTree: true);
-                        try
-                        {
-                            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
-                        }
-                        catch (TimeoutException)
-                        {
-                            DeviceStatus.Text = "Процесс не ответил даже на принудительное завершение. Проверьте диспетчер задач.";
-                        }
-                    }
-                }
-            }
-            catch (InvalidOperationException) { }
-            catch (System.ComponentModel.Win32Exception ex)
-            {
-                DeviceStatus.Text = "Не удалось штатно закрыть scrcpy: " + ex.Message;
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            }
-            finally
-            {
                 process.Dispose();
             }
         }
