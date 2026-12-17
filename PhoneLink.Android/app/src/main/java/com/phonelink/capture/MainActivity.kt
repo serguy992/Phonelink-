@@ -2,6 +2,10 @@ package com.phonelink.capture
 
 import android.app.Activity
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.Build
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.widget.Button
@@ -12,6 +16,30 @@ import android.view.Gravity
 class MainActivity : Activity() {
     private val requestCapture = 4107
     private lateinit var status: TextView
+    private var receiverRegistered = false
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == CaptureService.ACTION_STATUS) {
+                status.text = intent.getStringExtra(CaptureService.EXTRA_STATUS) ?: "Статус PhoneLink обновлён."
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(CaptureService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(statusReceiver, filter)
+        receiverRegistered = true
+    }
+
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver)
+            receiverRegistered = false
+        }
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,7 +76,11 @@ class MainActivity : Activity() {
             putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
             putExtra(CaptureService.EXTRA_RESULT_DATA, data)
         }
-        startForegroundService(service)
-        status.text = "Захват запущен. Ожидание подключения PhoneLink на TCP-порту 27183."
+        try {
+            startForegroundService(service)
+            status.text = "Запрос принят. Проверяем запуск захвата и TCP-сервера…"
+        } catch (e: Exception) {
+            status.text = "ОШИБКА запуска службы: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}"
+        }
     }
 }
