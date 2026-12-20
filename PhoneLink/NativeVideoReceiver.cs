@@ -66,7 +66,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-f", "h264", "-i", "pipe:0", "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgra", "-fps_mode", "passthrough", "pipe:1" })
+        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-flags2", "fast", "-probesize", "32", "-analyzeduration", "0", "-threads", "1", "-f", "h264", "-i", "pipe:0", "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgra", "-fps_mode", "passthrough", "pipe:1" })
             start.ArgumentList.Add(arg);
 
         _decoder = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить H.264 декодер.");
