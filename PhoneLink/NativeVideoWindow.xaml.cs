@@ -87,7 +87,7 @@ public partial class NativeVideoWindow : Window
                     // Saturation is bypassed entirely at the original 100% setting.
                     var saturation = SaturationPercent;
                     if (saturation != 100)
-                        VideoFrameProcessor.ApplySaturation(frame, saturation);
+                        VideoFrameProcessor.ApplySaturation(frame.AsSpan(0, checked(width * height * 4)), saturation);
                     _bitmap.WritePixels(new Int32Rect(0, 0, width, height), frame, width * 4, 0);
                     EmptyLabel.Visibility = Visibility.Collapsed;
                 }
