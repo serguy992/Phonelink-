@@ -13,6 +13,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private CancellationTokenSource? _stop;
     private Task? _receiveTask;
     private Task? _decodeTask;
+    private Task<string>? _decoderErrorTask;
     private int _width;
     private int _height;
 
@@ -69,7 +70,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             start.ArgumentList.Add(arg);
 
         _decoder = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить H.264 декодер.");
-        _ = _decoder.StandardError.ReadToEndAsync(); // Drain diagnostics so FFmpeg cannot block on a full stderr pipe.
+        _decoderErrorTask = _decoder.StandardError.ReadToEndAsync(); // Drain diagnostics so FFmpeg cannot block on a full stderr pipe.
         _decodeTask = ReadDecodedFramesAsync(_decoder, _stop.Token);
         _receiveTask = ReceivePacketsAsync(stream, _decoder, _stop.Token);
         StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}.");
@@ -82,23 +83,46 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             var header = new byte[16];
             while (!token.IsCancellationRequested)
             {
-                await ReadExactlyAsync(stream, header, token);
+                try { await ReadExactlyAsync(stream, header, token); }
+                catch (EndOfStreamException)
+                {
+                    StatusChanged?.Invoke("Телефон закрыл TCP-видеопоток.");
+                    break;
+                }
                 var length = ReadInt32(header, 12);
                 if (length <= 0 || length > 16 * 1024 * 1024)
                     throw new InvalidDataException($"Некорректный размер H.264 пакета: {length} байт.");
                 var payload = new byte[length];
                 await ReadExactlyAsync(stream, payload, token);
-                await decoder.StandardInput.BaseStream.WriteAsync(payload, token);
-                await decoder.StandardInput.BaseStream.FlushAsync(token);
+                try
+                {
+                    await decoder.StandardInput.BaseStream.WriteAsync(payload, token);
+                    await decoder.StandardInput.BaseStream.FlushAsync(token);
+                }
+                catch (IOException ex) when (!token.IsCancellationRequested)
+                {
+                    var details = await GetDecoderFailureDetailsAsync(decoder);
+                    StatusChanged?.Invoke("Декодер FFmpeg закрыл входной канал. " + details + " Ошибка: " + ex.Message);
+                    break;
+                }
             }
         }
         catch (OperationCanceledException) { }
-        catch (EndOfStreamException) { StatusChanged?.Invoke("Телефон закрыл видеопоток."); }
-        catch (Exception ex) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Ошибка приёма видео: " + ex.Message); }
-        finally
+        catch (Exception ex) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Ошибка TCP-приёма видео: " + ex.Message); }
+        finally { try { decoder.StandardInput.Close(); } catch { } }
+    }
+
+    private async Task<string> GetDecoderFailureDetailsAsync(Process decoder)
+    {
+        try
         {
-            try { decoder.StandardInput.Close(); } catch { }
+            if (!decoder.HasExited)
+                await decoder.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            var stderr = _decoderErrorTask == null ? "" : await _decoderErrorTask.WaitAsync(TimeSpan.FromSeconds(2));
+            return $"FFmpeg завершился с кодом {decoder.ExitCode}." +
+                (string.IsNullOrWhiteSpace(stderr) ? "" : " Сообщение FFmpeg: " + stderr.Trim());
         }
+        catch (Exception ex) { return "Не удалось получить журнал FFmpeg: " + ex.Message; }
     }
 
     private async Task ReadDecodedFramesAsync(Process decoder, CancellationToken token)
@@ -159,6 +183,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         if (_decodeTask != null) { try { await _decodeTask; } catch { } }
         _receiveTask = null;
         _decodeTask = null;
+        _decoderErrorTask = null;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();
