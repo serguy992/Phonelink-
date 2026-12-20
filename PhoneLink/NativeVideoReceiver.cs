@@ -1,4 +1,5 @@
 using System.IO;
+using System.Buffers;
 using System.Diagnostics;
 using System.Net.Sockets;
 
@@ -129,13 +130,28 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         try
         {
             var frameSize = checked(_width * _height * 4);
-            var buffer = new byte[frameSize];
             var output = decoder.StandardOutput.BaseStream;
             while (!token.IsCancellationRequested)
             {
-                await ReadExactlyAsync(output, buffer, token);
-                FrameReady?.Invoke(buffer, _width, _height);
-                buffer = new byte[frameSize];
+                // Transfer ownership of each pooled frame to the renderer. The renderer
+                // returns it after WritePixels; this avoids allocating several MB per frame.
+                var buffer = ArrayPool<byte>.Shared.Rent(frameSize);
+                var transferred = false;
+                try
+                {
+                    await ReadExactlyAsync(output, buffer, token);
+                    var handler = FrameReady;
+                    if (handler is not null)
+                    {
+                        handler.Invoke(buffer, _width, _height);
+                        transferred = true;
+                    }
+                }
+                finally
+                {
+                    if (!transferred)
+                        ArrayPool<byte>.Shared.Return(buffer);
+                }
             }
         }
         catch (OperationCanceledException) { }
