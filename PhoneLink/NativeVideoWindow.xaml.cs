@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Buffers;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -18,6 +19,7 @@ public partial class NativeVideoWindow : Window
     private WriteableBitmap? _bitmap;
     private Point? _gestureStart;
     private int _saturationPercent = 100;
+    private bool _closed;
     public event Action<int, int, int, int, int>? ScreenGesture;
 
     public int SaturationPercent
@@ -37,6 +39,17 @@ public partial class NativeVideoWindow : Window
     {
         lock (_frameLock)
         {
+            if (_closed)
+            {
+                ArrayPool<byte>.Shared.Return(bgra);
+                return;
+            }
+
+            // The receiver transfers ownership of this pooled buffer to the window.
+            // If rendering is behind, return the stale frame immediately.
+            if (_pendingFrame is not null)
+                ArrayPool<byte>.Shared.Return(_pendingFrame);
+
             _pendingFrame = bgra;
             _pendingWidth = width;
             _pendingHeight = height;
@@ -59,21 +72,30 @@ public partial class NativeVideoWindow : Window
             _pendingFrame = null;
         }
 
-        if (frame != null && width > 0 && height > 0)
+        if (frame != null)
         {
-            if (_bitmap == null || _bitmap.PixelWidth != width || _bitmap.PixelHeight != height)
+            try
             {
-                _bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgra32, null);
-                VideoImage.Source = _bitmap;
-            }
+                if (width > 0 && height > 0 && !_closed)
+                {
+                    if (_bitmap == null || _bitmap.PixelWidth != width || _bitmap.PixelHeight != height)
+                    {
+                        _bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgra32, null);
+                        VideoImage.Source = _bitmap;
+                    }
 
-            // Apply the optional color correction only to the newest frame being displayed.
-            // At 100% this is a zero-cost pass-through, preserving the original pixels.
-            var saturation = SaturationPercent;
-            if (saturation != 100)
-                VideoFrameProcessor.ApplySaturation(frame, saturation);
-            _bitmap.WritePixels(new Int32Rect(0, 0, width, height), frame, width * 4, 0);
-            EmptyLabel.Visibility = Visibility.Collapsed;
+                    // Saturation is bypassed entirely at the original 100% setting.
+                    var saturation = SaturationPercent;
+                    if (saturation != 100)
+                        VideoFrameProcessor.ApplySaturation(frame, saturation);
+                    _bitmap.WritePixels(new Int32Rect(0, 0, width, height), frame, width * 4, 0);
+                    EmptyLabel.Visibility = Visibility.Collapsed;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(frame);
+            }
         }
 
         lock (_frameLock)
@@ -129,7 +151,15 @@ public partial class NativeVideoWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        lock (_frameLock) _pendingFrame = null;
+        lock (_frameLock)
+        {
+            _closed = true;
+            if (_pendingFrame is not null)
+            {
+                ArrayPool<byte>.Shared.Return(_pendingFrame);
+                _pendingFrame = null;
+            }
+        }
         VideoImage.Source = null;
         _bitmap = null;
         base.OnClosed(e);
