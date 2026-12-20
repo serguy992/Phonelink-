@@ -1,4 +1,4 @@
-name: Build PhoneLink native Windows app
+name: Build PhoneLink native Windows app and diagnostics
 
 on:
   workflow_dispatch:
