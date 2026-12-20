@@ -13,16 +13,18 @@ import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.os.ParcelFileDescriptor
+import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.ServerSocket
 import java.net.InetAddress
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -40,9 +42,16 @@ class CaptureService : Service() {
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
+        private const val MAX_QUEUED_FRAMES = 3
     }
 
+    private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray)
+
     private val running = AtomicBoolean(false)
+    private val queueLock = Object()
+    private val packetQueue = ArrayDeque<VideoPacket>()
+    private val codecConfig = ArrayList<ByteArray>()
+    @Volatile private var waitingForKeyFrame = true
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var display: VirtualDisplay? = null
@@ -50,6 +59,7 @@ class CaptureService : Service() {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
+    private var encoderWorker: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -81,7 +91,6 @@ class CaptureService : Service() {
     private fun startCapture(resultCode: Int, data: Intent) {
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
-        // Android 14+ requires a callback to be registered before creating the virtual display.
         projectionCallback = object : MediaProjection.Callback() {
             override fun onStop() {
                 running.set(false)
@@ -109,8 +118,104 @@ class CaptureService : Service() {
             "PhoneLink", width, height, metrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
         )
+        synchronized(queueLock) {
+            packetQueue.clear()
+            codecConfig.clear()
+            waitingForKeyFrame = true
+        }
         running.set(true)
-        worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-H264").also { it.start() }
+        encoderWorker = Thread({ drainEncoder() }, "PhoneLink-EncoderDrain").also { it.start() }
+        worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
+    }
+
+    /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
+    private fun drainEncoder() {
+        val codec = encoder ?: return
+        val info = MediaCodec.BufferInfo()
+        while (running.get() && !Thread.currentThread().isInterrupted) {
+            try {
+                val index = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val fmt = codec.outputFormat
+                        val configs = ArrayList<ByteArray>()
+                        for (key in arrayOf("csd-0", "csd-1")) {
+                            val csd = fmt.getByteBuffer(key)
+                            if (csd != null) configs.add(copyBuffer(csd))
+                        }
+                        synchronized(queueLock) {
+                            codecConfig.clear()
+                            codecConfig.addAll(configs)
+                            queueLock.notifyAll()
+                        }
+                    }
+                    index >= 0 -> {
+                        try {
+                            val buffer = codec.getOutputBuffer(index)
+                            if (buffer != null && info.size > 0) {
+                                val flags = (if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) 1 else 0) or
+                                    (if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) 2 else 0)
+                                val packet = VideoPacket(flags, info.presentationTimeUs, copyBuffer(buffer, info.offset, info.size))
+                                if ((flags and 1) != 0) {
+                                    synchronized(queueLock) {
+                                        if (codecConfig.isEmpty()) codecConfig.add(packet.bytes)
+                                    }
+                                } else {
+                                    enqueueFrame(packet)
+                                }
+                            }
+                        } finally {
+                            codec.releaseOutputBuffer(index, false)
+                        }
+                    }
+                }
+            } catch (e: IllegalStateException) {
+                if (running.get()) {
+                    Log.e(TAG, "Ошибка чтения MediaCodec", e)
+                    sendStatus("Ошибка чтения видеокодера: ${e.message}")
+                }
+                break
+            } catch (e: Exception) {
+                if (running.get()) Log.e(TAG, "Ошибка потока кодека", e)
+                break
+            }
+        }
+    }
+
+    private fun enqueueFrame(packet: VideoPacket) {
+        var requestKeyFrame = false
+        synchronized(queueLock) {
+            val isKeyFrame = (packet.flags and 2) != 0
+            if (waitingForKeyFrame) {
+                if (!isKeyFrame) return
+                waitingForKeyFrame = false
+            }
+            if (packetQueue.size >= MAX_QUEUED_FRAMES) {
+                packetQueue.clear()
+                waitingForKeyFrame = true
+                requestKeyFrame = true
+            } else {
+                packetQueue.addLast(packet)
+                queueLock.notifyAll()
+            }
+        }
+        if (requestKeyFrame) requestSyncFrame()
+    }
+
+    private fun requestSyncFrame() {
+        try {
+            val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+            encoder?.setParameters(params)
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось запросить ключевой кадр", e)
+        }
+    }
+
+    private fun copyBuffer(source: ByteBuffer, offset: Int = source.position(), size: Int = source.remaining()): ByteArray {
+        val duplicate = source.duplicate()
+        duplicate.position(offset)
+        duplicate.limit(offset + size)
+        return ByteArray(size).also { duplicate.get(it) }
     }
 
     private fun acceptAndStream(width: Int, height: Int) {
@@ -124,9 +229,10 @@ class CaptureService : Service() {
                     client.tcpNoDelay = true
                     client.use { streamTo(it, width, height) }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
-                    sendStatus("Ошибка передачи: ${e.message ?: e.javaClass.simpleName}")
-                    // A disconnected PC client must not permanently kill the capture listener.
+                    if (running.get()) {
+                        Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
+                        sendStatus("Ошибка передачи: ${e.message ?: e.javaClass.simpleName}")
+                    }
                 } finally {
                     activeClient = null
                 }
@@ -141,46 +247,38 @@ class CaptureService : Service() {
     }
 
     private fun streamTo(socket: Socket, width: Int, height: Int) {
-        val output = DataOutputStream(socket.getOutputStream())
+        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
         output.write(byteArrayOf(0x50, 0x4c, 0x4e, 0x4b))
         output.writeInt(1)
         output.writeInt(width)
         output.writeInt(height)
-        val codec = encoder ?: return
-        val info = MediaCodec.BufferInfo()
+        synchronized(queueLock) {
+            packetQueue.clear()
+            waitingForKeyFrame = true
+            codecConfig.forEach { writePacket(output, 1, 0L, it) }
+        }
+        requestSyncFrame()
+        output.flush()
+
         while (running.get() && !socket.isClosed) {
-            val index = codec.dequeueOutputBuffer(info, 10_000)
-            when {
-                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    val csd = codec.outputFormat.getByteBuffer("csd-0")
-                    if (csd != null) writePacket(output, 1, 0L, csd)
-                    val csd1 = codec.outputFormat.getByteBuffer("csd-1")
-                    if (csd1 != null) writePacket(output, 1, 0L, csd1)
-                }
-                index >= 0 -> {
-                    val buffer = codec.getOutputBuffer(index)
-                    if (buffer != null && info.size > 0) {
-                        val frame = buffer.duplicate()
-                        frame.position(info.offset)
-                        frame.limit(info.offset + info.size)
-                        val flags = (if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) 1 else 0) or
-                            (if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) 2 else 0)
-                        writePacket(output, flags, info.presentationTimeUs, frame.slice())
+            val packet = synchronized(queueLock) {
+                while (packetQueue.isEmpty() && running.get() && !socket.isClosed) {
+                    try { queueLock.wait(250) } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
                     }
-                    codec.releaseOutputBuffer(index, false)
-                    output.flush()
                 }
-            }
+                if (packetQueue.isEmpty()) null else packetQueue.removeFirst()
+            } ?: continue
+            writePacket(output, packet.flags, packet.pts, packet.bytes)
+            output.flush()
         }
     }
 
-    private fun writePacket(out: DataOutputStream, flags: Int, pts: Long, data: ByteBuffer) {
-        val size = data.remaining()
+    private fun writePacket(out: DataOutputStream, flags: Int, pts: Long, bytes: ByteArray) {
         out.writeInt(flags)
         out.writeLong(pts)
-        out.writeInt(size)
-        val bytes = ByteArray(size)
-        data.get(bytes)
+        out.writeInt(bytes.size)
         out.write(bytes)
     }
 
@@ -199,12 +297,17 @@ class CaptureService : Service() {
 
     private fun stopCaptureResources() {
         running.set(false)
+        synchronized(queueLock) { queueLock.notifyAll() }
         try { activeClient?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
+        try { encoderWorker?.interrupt(); encoderWorker?.join(1000) } catch (_: Exception) { }
+        try { worker?.interrupt(); worker?.join(1000) } catch (_: Exception) { }
         try { display?.release() } catch (_: Exception) { }
         try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
         try { encoder?.stop(); encoder?.release() } catch (_: Exception) { }
+        encoderWorker = null
+        worker = null
         display = null
         projection = null
         encoder = null
@@ -218,17 +321,7 @@ class CaptureService : Service() {
     }
 
     override fun onDestroy() {
-        running.set(false)
-        try { activeClient?.close() } catch (_: Exception) { }
-        activeClient = null
-        try { server?.close() } catch (_: Exception) { }
-        server = null
-        try { worker?.interrupt(); worker?.join(1000) } catch (_: Exception) { }
-        worker = null
-        try { display?.release() } catch (_: Exception) { }
-        try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
-        try { projection?.stop() } catch (_: Exception) { }
-        try { encoder?.stop(); encoder?.release() } catch (_: Exception) { }
+        stopCaptureResources()
         super.onDestroy()
     }
 
