@@ -425,7 +425,20 @@ public MainWindow()
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
-            var install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
+            string install;
+            try
+            {
+                install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
+            }
+            catch (Exception ex) when (ex.Message.Contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", StringComparison.OrdinalIgnoreCase))
+            {
+                SetConnectionStatus("Обнаружена старая версия PhoneLink Capture с другой подписью. Удаляем конфликтующую версию…");
+                // Android cannot update an APK signed with a different certificate.
+                // The companion app has no user-created content; reinstall it cleanly.
+                await RunAdbControlAsync("-s", serial, "uninstall", "com.phonelink.capture");
+                SetConnectionStatus("Старая версия удалена. Устанавливаем новый PhoneLink Capture…");
+                install = await RunAdbControlAsync("-s", serial, "install", CaptureApkPath);
+            }
             if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(install);
 
