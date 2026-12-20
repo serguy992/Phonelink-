@@ -4,7 +4,7 @@
         Title="PhoneLink — экран телефона" Width="900" Height="600"
         MinWidth="320" MinHeight="240" Background="#101318" WindowStartupLocation="CenterScreen">
     <Grid>
-        <Image x:Name="VideoImage" Stretch="Uniform" SnapsToDevicePixels="True"/>
+        <Image x:Name="VideoImage" Stretch="Uniform" SnapsToDevicePixels="True" MouseLeftButtonDown="VideoImage_MouseLeftButtonDown" MouseLeftButtonUp="VideoImage_MouseLeftButtonUp"/>
         <TextBlock x:Name="EmptyLabel" Text="Ожидание видеопотока телефона…" Foreground="#D7DFEA"
                    HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16"/>
     </Grid>
