@@ -30,7 +30,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
         await StopAsync();
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 1 << 20 };
+        _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 64 * 1024 };
         await _client.ConnectAsync(host, port, _stop.Token);
         var stream = _client.GetStream();
 
