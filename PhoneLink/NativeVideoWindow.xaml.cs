@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
+using PhoneLink.Video;
 
 namespace PhoneLink;
 
@@ -15,7 +16,14 @@ public partial class NativeVideoWindow : Window
     private int _updateQueued;
     private WriteableBitmap? _bitmap;
     private Point? _gestureStart;
+    private int _saturationPercent = 100;
     public event Action<int, int, int, int, int>? ScreenGesture;
+
+    public int SaturationPercent
+    {
+        get => Volatile.Read(ref _saturationPercent);
+        set => Volatile.Write(ref _saturationPercent, Math.Clamp(value, 0, 200));
+    }
 
     public NativeVideoWindow()
     {
@@ -58,6 +66,11 @@ public partial class NativeVideoWindow : Window
                 VideoImage.Source = _bitmap;
             }
 
+            // Apply the optional color correction only to the newest frame being displayed.
+            // At 100% this is a zero-cost pass-through, preserving the original pixels.
+            var saturation = SaturationPercent;
+            if (saturation != 100)
+                VideoFrameProcessor.ApplySaturation(frame, saturation);
             _bitmap.WritePixels(new Int32Rect(0, 0, width, height), frame, width * 4, 0);
             EmptyLabel.Visibility = Visibility.Collapsed;
         }
