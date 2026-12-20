@@ -446,6 +446,7 @@ public MainWindow()
                 "com.phonelink.capture/.MainActivity");
 
             _videoWindow = new NativeVideoWindow { Topmost = AlwaysOnTopCheck.IsChecked == true };
+            _videoWindow.ScreenGesture += (x1, y1, x2, y2, duration) => _ = SendScreenGestureAsync(serial, x1, y1, x2, y2, duration);
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
@@ -492,6 +493,22 @@ public MainWindow()
         {
             await StopStreamAsync();
             SetConnectionStatus( "Не удалось запустить собственный видеоприёмник: " + ex.Message);
+        }
+    }
+
+    private async Task SendScreenGestureAsync(string serial, int x1, int y1, int x2, int y2, int duration)
+    {
+        try
+        {
+            if (duration == 0)
+                await RunAdbControlAsync("-s", serial, "shell", "input", "tap", x1.ToString(), y1.ToString());
+            else
+                await RunAdbControlAsync("-s", serial, "shell", "input", "swipe",
+                    x1.ToString(), y1.ToString(), x2.ToString(), y2.ToString(), duration.ToString());
+        }
+        catch (Exception ex)
+        {
+            Dispatcher.BeginInvoke(() => SetConnectionStatus("Не удалось передать касание на телефон: " + ex.Message));
         }
     }
 
