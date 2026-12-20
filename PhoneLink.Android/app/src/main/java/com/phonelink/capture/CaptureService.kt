@@ -98,6 +98,7 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
             setInteger(MediaFormat.KEY_FRAME_RATE, 24)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
         encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
@@ -122,6 +123,8 @@ class CaptureService : Service() {
                 activeClient = client
                 try {
                     client.tcpNoDelay = true
+                    client.sendBufferSize = 64 * 1024
+                    client.receiveBufferSize = 64 * 1024
                     client.use { streamTo(it, width, height) }
                 } catch (e: Exception) {
                     Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
