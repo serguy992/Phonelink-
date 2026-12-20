@@ -67,7 +67,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-flags2", "fast", "-probesize", "32", "-analyzeduration", "0", "-threads", "1", "-f", "h264", "-i", "pipe:0", "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgra", "-fps_mode", "passthrough", "pipe:1" })
+        foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-flags2", "fast", "-probesize", "32", "-analyzeduration", "0", "-threads", "1", "-hwaccel", "auto", "-f", "h264", "-i", "pipe:0", "-an", "-sn", "-dn", "-f", "rawvideo", "-pix_fmt", "bgra", "-fps_mode", "passthrough", "pipe:1" })
             start.ArgumentList.Add(arg);
 
         _decoder = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить H.264 декодер.");
@@ -139,7 +139,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 var transferred = false;
                 try
                 {
-                    await ReadExactlyAsync(output, buffer, token);
+                    await ReadExactlyAsync(output, buffer, frameSize, token);
                     var handler = FrameReady;
                     if (handler is not null)
                     {
@@ -159,12 +159,18 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         catch (Exception ex) { if (!token.IsCancellationRequested) StatusChanged?.Invoke("Ошибка декодирования H.264: " + ex.Message); }
     }
 
-    private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token)
+    private static Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token) =>
+        ReadExactlyAsync(stream, buffer, buffer.Length, token);
+
+    private static async Task ReadExactlyAsync(Stream stream, byte[] buffer, int length, CancellationToken token)
     {
+        if (length < 0 || length > buffer.Length)
+            throw new ArgumentOutOfRangeException(nameof(length));
+
         var offset = 0;
-        while (offset < buffer.Length)
+        while (offset < length)
         {
-            var count = await stream.ReadAsync(buffer.AsMemory(offset), token);
+            var count = await stream.ReadAsync(buffer.AsMemory(offset, length - offset), token);
             if (count == 0) throw new EndOfStreamException();
             offset += count;
         }
