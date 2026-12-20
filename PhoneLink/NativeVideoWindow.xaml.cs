@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
+using System.Windows.Threading;
 using PhoneLink.Video;
 
 namespace PhoneLink;
@@ -42,7 +43,7 @@ public partial class NativeVideoWindow : Window
         }
 
         if (Interlocked.Exchange(ref _updateQueued, 1) == 0)
-            Dispatcher.BeginInvoke(new Action(ApplyPendingFrame));
+            Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(ApplyPendingFrame));
     }
 
     private void ApplyPendingFrame()
