@@ -445,7 +445,11 @@ public MainWindow()
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
                 "com.phonelink.capture/.MainActivity");
 
-            _videoWindow = new NativeVideoWindow { Topmost = AlwaysOnTopCheck.IsChecked == true };
+            _videoWindow = new NativeVideoWindow
+            {
+                Topmost = AlwaysOnTopCheck.IsChecked == true,
+                SaturationPercent = (int)Math.Round(SaturationSlider.Value)
+            };
             _videoWindow.ScreenGesture += (x1, y1, x2, y2, duration) => _ = SendScreenGestureAsync(serial, x1, y1, x2, y2, duration);
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
@@ -812,6 +816,8 @@ public MainWindow()
             GamepadCheck.IsChecked = s.Gamepad;
             GameModeCheck.IsChecked = s.GameMode;
             ScaleSlider.Value = Math.Clamp(s.Scale, 80, 130);
+            SaturationSlider.Value = Math.Clamp(s.Saturation, 0, 200);
+            SaturationValue.Text = $"{SaturationSlider.Value:0}%";
             _dark = s.Dark;
             ApplyTheme();
         }
@@ -828,10 +834,17 @@ public MainWindow()
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
                 GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark,
-                AlwaysOnTopCheck.IsChecked == true);
+                AlwaysOnTopCheck.IsChecked == true, SaturationSlider.Value);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
+    }
+
+    private void SaturationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (SaturationValue != null) SaturationValue.Text = $"{e.NewValue:0}%";
+        if (_videoWindow != null) _videoWindow.SaturationPercent = (int)Math.Round(e.NewValue);
+        if (!_loadingSettings) SaveSettings();
     }
 
     private void WindowOption_Changed(object sender, RoutedEventArgs e)
@@ -842,5 +855,5 @@ public MainWindow()
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
         bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark,
-        bool AlwaysOnTop = false);
+        bool AlwaysOnTop = false, double Saturation = 100);
 }
