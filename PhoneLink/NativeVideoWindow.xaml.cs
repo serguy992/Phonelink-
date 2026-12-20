@@ -2,6 +2,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Input;
 
 namespace PhoneLink;
 
@@ -13,6 +14,8 @@ public partial class NativeVideoWindow : Window
     private int _pendingHeight;
     private int _updateQueued;
     private WriteableBitmap? _bitmap;
+    private Point? _gestureStart;
+    public event Action<int, int, int, int, int>? ScreenGesture;
 
     public NativeVideoWindow()
     {
@@ -70,6 +73,44 @@ public partial class NativeVideoWindow : Window
                 Dispatcher.BeginInvoke(new Action(ApplyPendingFrame));
             }
         }
+    }
+
+    private void VideoImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _gestureStart = e.GetPosition(VideoImage);
+        VideoImage.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void VideoImage_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_gestureStart is not Point start) return;
+        var end = e.GetPosition(VideoImage);
+        _gestureStart = null;
+        VideoImage.ReleaseMouseCapture();
+        if (_bitmap == null) return;
+        if (!TryMapToScreen(start, out var x1, out var y1) ||
+            !TryMapToScreen(end, out var x2, out var y2)) return;
+        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
+        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
+        e.Handled = true;
+    }
+
+    private bool TryMapToScreen(Point point, out int x, out int y)
+    {
+        x = y = 0;
+        if (_bitmap == null || VideoImage.ActualWidth <= 0 || VideoImage.ActualHeight <= 0) return false;
+        var scale = Math.Min(VideoImage.ActualWidth / _bitmap.PixelWidth, VideoImage.ActualHeight / _bitmap.PixelHeight);
+        var shownWidth = _bitmap.PixelWidth * scale;
+        var shownHeight = _bitmap.PixelHeight * scale;
+        var left = (VideoImage.ActualWidth - shownWidth) / 2;
+        var top = (VideoImage.ActualHeight - shownHeight) / 2;
+        var px = (point.X - left) / scale;
+        var py = (point.Y - top) / scale;
+        if (px < 0 || py < 0 || px >= _bitmap.PixelWidth || py >= _bitmap.PixelHeight) return false;
+        x = (int)px;
+        y = (int)py;
+        return true;
     }
 
     protected override void OnClosed(EventArgs e)
