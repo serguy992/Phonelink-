@@ -43,9 +43,11 @@ class CaptureService : Service() {
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
         private const val MAX_QUEUED_FRAMES = 2
+        // Do not let a slow receiver display video that is already noticeably stale.
+        private const val MAX_PACKET_AGE_NS = 120_000_000L
     }
 
-    private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray)
+    private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
 
     private val running = AtomicBoolean(false)
     private val queueLock = Object()
@@ -227,6 +229,7 @@ class CaptureService : Service() {
                 activeClient = client
                 try {
                     client.tcpNoDelay = true
+                    client.sendBufferSize = 64 * 1024
                     client.use { streamTo(it, width, height) }
                 } catch (e: Exception) {
                     if (running.get()) {
@@ -270,6 +273,18 @@ class CaptureService : Service() {
                 }
                 if (packetQueue.isEmpty()) null else packetQueue.removeFirst()
             } ?: continue
+
+            // If TCP backpressure made this packet stale, discard the queued GOP and
+            // resume from a fresh key frame instead of delivering seconds-old video.
+            if (System.nanoTime() - packet.queuedAtNs > MAX_PACKET_AGE_NS) {
+                synchronized(queueLock) {
+                    packetQueue.clear()
+                    waitingForKeyFrame = true
+                }
+                requestSyncFrame()
+                continue
+            }
+
             writePacket(output, packet.flags, packet.pts, packet.bytes)
             output.flush()
         }
