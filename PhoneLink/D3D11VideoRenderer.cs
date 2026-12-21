@@ -102,7 +102,7 @@ public sealed class D3D11VideoRenderer : IDisposable
             _vertexShader = _device.CreateVertexShader(vs.Span);
             _pixelShader = _device.CreatePixelShader(ps.Span);
             _colorControls = _device.CreateBuffer(new BufferDescription(
-                16, BindFlags.ConstantBuffer, ResourceUsage.Default,
+                16u, BindFlags.ConstantBuffer, ResourceUsage.Default,
                 CpuAccessFlags.None, ResourceOptionFlags.None, 0));
             _sampler = _device.CreateSamplerState(new SamplerDescription
             {
@@ -136,7 +136,7 @@ public sealed class D3D11VideoRenderer : IDisposable
             _clientHeight = height;
             _backBufferView?.Dispose();
             _backBufferView = null;
-            _context!.OMSetRenderTargets((ID3D11RenderTargetView?)null);
+            _context!.ClearState();
             _swapChain.ResizeBuffers(2, (uint)width, (uint)height, Format.B8G8R8A8_UNorm, SwapChainFlags.None);
             CreateBackBuffer();
         }
