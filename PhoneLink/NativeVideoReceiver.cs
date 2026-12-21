@@ -94,7 +94,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 try
                 {
                     await ReadExactlyAsync(stream, payload, length, token);
-                    decoder.DecodePacket(payload.AsSpan(0, length).ToArray(), pts);
+                    decoder.DecodePacket(payload, length, pts);
                 }
                 finally
                 {
