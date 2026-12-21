@@ -21,7 +21,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private Task? _decodeTask;
     private byte[]? _codecConfig;
     private bool _awaitingKeyFrame = true;
-    private const int MaxQueuedPackets = 3;
+    private const int MaxQueuedPackets = 12;
 
     private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length);
 
