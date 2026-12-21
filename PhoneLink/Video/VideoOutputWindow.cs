@@ -33,7 +33,7 @@ public sealed class VideoOutputWindow : Window
         Height = 760;
         MinWidth = 240;
         MinHeight = 320;
-        Background = Brushes.Black;
+        Background = System.Windows.Media.Brushes.Black;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         _image = new System.Windows.Controls.Image { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
         Content = _image;
