@@ -3,7 +3,7 @@ name: Build PhoneLink native Windows app and diagnostics
 on:
   workflow_dispatch:
   push:
-    branches: [ fix/ordered-screen-input, main, feature/native-android-video, feature/d3d11-video-output, feature/scrcpy-low-latency-pipeline ]
+    branches: [ fix/ordered-screen-input, fix/pointer-async-no-ack, main, feature/native-android-video, feature/d3d11-video-output, feature/scrcpy-low-latency-pipeline ]
     paths:
       - 'PhoneLink/**'
       - 'PhoneLink.Android/**'
