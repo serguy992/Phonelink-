@@ -1,10 +1,12 @@
 package com.phonelink.capture
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
@@ -15,6 +17,7 @@ import android.view.Gravity
 
 class MainActivity : Activity() {
     private val requestCapture = 4107
+    private val requestAudio = 4108
     private var captureMaxSize = 1280
     private var captureFps = 30
     private var captureBitrate = 4_000_000
@@ -50,15 +53,19 @@ class MainActivity : Activity() {
         captureFps = (intent?.getIntExtra(CaptureService.EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
         captureBitrate = (intent?.getIntExtra(CaptureService.EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
         status = TextView(this).apply {
-            text = "PhoneLink: разрешите захват экрана, затем подключите компьютер."
+            text = "PhoneLink: разрешите захват экрана и звук, затем подключите компьютер."
             textSize = 16f
             gravity = Gravity.CENTER
         }
         val start = Button(this).apply {
-            text = "Разрешить передачу экрана"
+            text = "Разрешить передачу экрана и звука"
             setOnClickListener {
-                val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                startActivityForResult(manager.createScreenCaptureIntent(), requestCapture)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), requestAudio)
+                } else {
+                    requestScreenCapture()
+                }
             }
         }
         setContentView(LinearLayout(this).apply {
@@ -68,6 +75,22 @@ class MainActivity : Activity() {
             addView(status)
             addView(start)
         })
+    }
+
+    private fun requestScreenCapture() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        startActivityForResult(manager.createScreenCaptureIntent(), requestCapture)
+    }
+
+    @Deprecated("Use Activity Result API in production")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == requestAudio) {
+            status.text = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+                "Разрешение на звук получено. Теперь разрешите захват экрана."
+            else "Разрешение на звук не предоставлено. Видео будет работать без системного звука."
+            requestScreenCapture()
+        }
     }
 
     @Deprecated("Use Activity Result API in production")
@@ -87,7 +110,7 @@ class MainActivity : Activity() {
         }
         try {
             startForegroundService(service)
-            status.text = "Запрос принят. Проверяем запуск захвата и TCP-сервера…"
+            status.text = "Запрос принят. Запускаем передачу экрана и звука…"
         } catch (e: Exception) {
             status.text = "ОШИБКА запуска службы: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}"
         }
