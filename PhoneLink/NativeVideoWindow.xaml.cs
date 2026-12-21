@@ -277,6 +277,22 @@ public partial class NativeVideoWindow : Window
         return true;
     }
 
+    private void VideoImage_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_gestureStart != null && e.LeftButton == MouseButtonState.Pressed &&
+            TryMapToScreen(e.GetPosition(VideoImage), out var x, out var y))
+            ScreenPointer?.Invoke("MOVE", x, y);
+    }
+
+    private void VideoImage_LostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_gestureStart is WpfPoint start)
+        {
+            _gestureStart = null;
+            if (TryMapToScreen(start, out var x, out var y)) ScreenPointer?.Invoke("UP", x, y);
+        }
+    }
+
     private void VideoImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _gestureStartedAt = Environment.TickCount64;
