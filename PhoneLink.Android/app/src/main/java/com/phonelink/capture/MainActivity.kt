@@ -15,6 +15,9 @@ import android.view.Gravity
 
 class MainActivity : Activity() {
     private val requestCapture = 4107
+    private var captureMaxSize = 1280
+    private var captureFps = 30
+    private var captureBitrate = 4_000_000
     private lateinit var status: TextView
     private var receiverRegistered = false
     private val statusReceiver = object : BroadcastReceiver() {
