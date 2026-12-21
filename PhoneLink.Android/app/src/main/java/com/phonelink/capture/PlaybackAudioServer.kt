@@ -6,8 +6,8 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.util.Log
-import org.concentus.OpusApplication
-import org.concentus.OpusEncoder
+import io.github.jaredmdobson.concentus.OpusApplication
+import io.github.jaredmdobson.concentus.OpusEncoder
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
