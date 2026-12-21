@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO;
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen.Abstractions;
 using FFmpeg.AutoGen.Bindings.DynamicallyLoaded;
