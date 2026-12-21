@@ -442,8 +442,23 @@ public MainWindow()
             if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(install);
 
+            var maxSize = int.TryParse(MaxSizeBox.Text.Trim(), out var parsedMaxSize)
+                ? Math.Clamp(parsedMaxSize, 480, 2400) : 1280;
+            var fps = int.TryParse(FpsBox.Text.Trim(), out var parsedFps)
+                ? Math.Clamp(parsedFps, 15, 60) : 30;
+            var bitrateText = BitrateBox.Text.Trim().ToUpperInvariant();
+            var bitrateMultiplier = bitrateText.EndsWith("M") ? 1_000_000L :
+                bitrateText.EndsWith("K") ? 1_000L : 1L;
+            var bitrateNumber = bitrateText.TrimEnd('M', 'K');
+            var bitrate = long.TryParse(bitrateNumber, out var parsedBitrate)
+                ? (int)Math.Clamp(parsedBitrate * bitrateMultiplier, 1_000_000L, 20_000_000L)
+                : 4_000_000;
+
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
-                "com.phonelink.capture/.MainActivity");
+                "com.phonelink.capture/.MainActivity",
+                "--ei", "maxSize", maxSize.ToString(),
+                "--ei", "fps", fps.ToString(),
+                "--ei", "bitrate", bitrate.ToString());
 
             _videoWindow = new NativeVideoWindow
             {
