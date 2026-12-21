@@ -36,6 +36,10 @@ public partial class NativeVideoWindow : Window
     private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
+    private int _orientationState = -1;
+    private bool _autoFullscreen;
+    private double _restoreWidth = 900;
+    private double _restoreHeight = 650;
     public event Action<string, int, int>? ScreenPointer;
 
     public int SaturationPercent
@@ -94,10 +98,40 @@ public partial class NativeVideoWindow : Window
         }
     }
 
+    // Landscape capture is treated as the phone's immersive/game layout.
+    // Maximize without stretching the image; restore the normal window in portrait.
+    private void ApplyPhoneOrientation(bool landscape)
+    {
+        if (_closed) return;
+        if (landscape)
+        {
+            if (!_autoFullscreen)
+            {
+                _restoreWidth = ActualWidth > 0 ? ActualWidth : Width;
+                _restoreHeight = ActualHeight > 0 ? ActualHeight : Height;
+                _autoFullscreen = true;
+            }
+            WindowStyle = System.Windows.WindowStyle.None;
+            WindowState = WindowState.Maximized;
+        }
+        else if (_autoFullscreen)
+        {
+            WindowState = WindowState.Normal;
+            WindowStyle = System.Windows.WindowStyle.SingleBorderWindow;
+            Width = _restoreWidth;
+            Height = _restoreHeight;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            _autoFullscreen = false;
+        }
+    }
+
     // Keep only the newest frame. If rendering falls behind, stale frames are dropped
     // instead of building an ever-growing Dispatcher queue.
     public void PresentFrame(byte[] bgra, int width, int height)
     {
+        var orientation = width > height ? 1 : 0;
+        if (Interlocked.Exchange(ref _orientationState, orientation) != orientation)
+            Dispatcher.BeginInvoke(new Action(() => ApplyPhoneOrientation(orientation == 1)));
         if (_d3dReady)
         {
             lock (_renderLock)
