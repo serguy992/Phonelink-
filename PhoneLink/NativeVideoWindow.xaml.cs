@@ -10,6 +10,7 @@ using WinFormsDockStyle = System.Windows.Forms.DockStyle;
 using WinFormsMouseEventArgs = System.Windows.Forms.MouseEventArgs;
 using WinFormsMouseButtons = System.Windows.Forms.MouseButtons;
 using PhoneLink.Video;
+using WpfPoint = System.Windows.Point;
 
 namespace PhoneLink;
 
@@ -27,7 +28,7 @@ public partial class NativeVideoWindow : Window
     private int _pendingHeight;
     private int _updateQueued;
     private WriteableBitmap? _bitmap;
-    private Point? _gestureStart;
+    private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
     public event Action<int, int, int, int, int>? ScreenGesture;
@@ -219,7 +220,7 @@ public partial class NativeVideoWindow : Window
 
     private void VideoImage_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_gestureStart is not Point start) return;
+        if (_gestureStart is not WpfPoint start) return;
         var end = e.GetPosition(VideoImage);
         _gestureStart = null;
         VideoImage.ReleaseMouseCapture();
@@ -231,7 +232,7 @@ public partial class NativeVideoWindow : Window
         e.Handled = true;
     }
 
-    private bool TryMapToScreen(Point point, out int x, out int y)
+    private bool TryMapToScreen(WpfPoint point, out int x, out int y)
     {
         x = y = 0;
         if (_bitmap == null || VideoImage.ActualWidth <= 0 || VideoImage.ActualHeight <= 0) return false;
