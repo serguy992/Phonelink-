@@ -20,6 +20,10 @@ public partial class NativeVideoWindow : Window
     private readonly D3D11VideoRenderer _d3dRenderer = new();
     private readonly WinFormsPanel _d3dPanel = new() { Dock = WinFormsDockStyle.Fill, BackColor = System.Drawing.Color.Black };
     private volatile bool _d3dReady;
+    private readonly object _renderLock = new();
+    private byte[]? _renderFrame;
+    private int _renderWidth, _renderHeight;
+    private bool _renderRunning;
     private WpfPoint? _d3dGestureStart;
     private long _gestureStartedAt;
     private int _lastFrameWidth;
@@ -91,15 +95,18 @@ public partial class NativeVideoWindow : Window
     {
         if (_d3dReady)
         {
-            try
+            lock (_renderLock)
             {
-                _lastFrameWidth = width;
-                _lastFrameHeight = height;
-                _d3dRenderer.Present(bgra, width, height);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bgra);
+                if (_closed) { ArrayPool<byte>.Shared.Return(bgra); return; }
+                if (_renderFrame != null) ArrayPool<byte>.Shared.Return(_renderFrame);
+                _renderFrame = bgra;
+                _renderWidth = width;
+                _renderHeight = height;
+                if (!_renderRunning)
+                {
+                    _renderRunning = true;
+                    _ = Task.Run(RenderLatestFrames);
+                }
             }
             return;
         }
@@ -124,6 +131,42 @@ public partial class NativeVideoWindow : Window
 
         if (Interlocked.Exchange(ref _updateQueued, 1) == 0)
             Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(ApplyPendingFrame));
+    }
+
+    // One render worker, one replaceable pending frame. Rendering never blocks
+    // the decoder on GPU presentation, and old decoded frames cannot accumulate.
+    private void RenderLatestFrames()
+    {
+        while (true)
+        {
+            byte[]? frame;
+            int width, height;
+            lock (_renderLock)
+            {
+                frame = _renderFrame;
+                if (frame == null || _closed)
+                {
+                    if (frame != null) ArrayPool<byte>.Shared.Return(frame);
+                    _renderFrame = null;
+                    _renderRunning = false;
+                    return;
+                }
+                width = _renderWidth;
+                height = _renderHeight;
+                _renderFrame = null;
+            }
+            try
+            {
+                _lastFrameWidth = width;
+                _lastFrameHeight = height;
+                _d3dRenderer.Present(frame, width, height);
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.BeginInvoke(new Action(() => EmptyLabel.Text = "Ошибка вывода видео: " + ex.Message));
+            }
+            finally { ArrayPool<byte>.Shared.Return(frame); }
+        }
     }
 
     private void ApplyPendingFrame()
@@ -241,7 +284,7 @@ public partial class NativeVideoWindow : Window
         if (!TryMapToScreen(start, out var x1, out var y1) ||
             !TryMapToScreen(end, out var x2, out var y2)) return;
         var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
-        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
+        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : elapsed);
         e.Handled = true;
     }
 
@@ -272,6 +315,11 @@ public partial class NativeVideoWindow : Window
                 ArrayPool<byte>.Shared.Return(_pendingFrame);
                 _pendingFrame = null;
             }
+        }
+        lock (_renderLock)
+        {
+            if (_renderFrame != null) ArrayPool<byte>.Shared.Return(_renderFrame);
+            _renderFrame = null;
         }
         VideoImage.Source = null;
         _bitmap = null;
