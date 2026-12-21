@@ -1,9 +1,11 @@
 <Window x:Class="PhoneLink.NativeVideoWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wfi="clr-namespace:System.Windows.Forms.Integration;assembly=WindowsFormsIntegration"
         Title="PhoneLink — экран телефона" Width="900" Height="600"
         MinWidth="320" MinHeight="240" Background="#101318" WindowStartupLocation="CenterScreen">
     <Grid>
+        <wfi:WindowsFormsHost x:Name="VideoHost" Visibility="Collapsed"/>
         <Image x:Name="VideoImage" Stretch="Uniform" SnapsToDevicePixels="True" MouseLeftButtonDown="VideoImage_MouseLeftButtonDown" MouseLeftButtonUp="VideoImage_MouseLeftButtonUp"/>
         <TextBlock x:Name="EmptyLabel" Text="Ожидание видеопотока телефона…" Foreground="#D7DFEA"
                    HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16"/>
