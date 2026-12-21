@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using PhoneLink.Video;
@@ -14,6 +15,15 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private NativeH264Decoder? _decoder;
     private int _width;
     private int _height;
+    private readonly object _decodeQueueLock = new();
+    private readonly Queue<EncodedPacket> _decodeQueue = new();
+    private readonly SemaphoreSlim _decodeSignal = new(0, 1);
+    private Task? _decodeTask;
+    private byte[]? _codecConfig;
+    private bool _awaitingKeyFrame = true;
+    private const int MaxQueuedPackets = 3;
+
+    private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length);
 
     public event Action<byte[], int, int>? FrameReady;
     public event Action<string>? StatusChanged;
@@ -51,7 +61,14 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             _decoder = new NativeH264Decoder(AppContext.BaseDirectory);
             _decoder.FrameReady += ForwardFrame;
             _decoder.StatusChanged += message => StatusChanged?.Invoke(message);
-            _receiveTask = ReceivePacketsAsync(stream, _decoder, _stop.Token);
+            lock (_decodeQueueLock)
+            {
+                ClearDecodeQueue();
+                _codecConfig = null;
+                _awaitingKeyFrame = true;
+            }
+            _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
+            _receiveTask = ReceivePacketsAsync(stream, _stop.Token);
             StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}. H.264 декодируется внутри PhoneLink.");
         }
         catch
@@ -72,7 +89,10 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         handler.Invoke(frame, width, height);
     }
 
-    private async Task ReceivePacketsAsync(NetworkStream stream, NativeH264Decoder decoder, CancellationToken token)
+    // Network reading is deliberately independent from H.264 decoding. A slow
+    // CPU decoder must never stop draining TCP and turn socket buffers into seconds
+    // of stale video. The bounded queue drops whole GOPs and resumes at an IDR.
+    private async Task ReceivePacketsAsync(NetworkStream stream, CancellationToken token)
     {
         try
         {
@@ -86,6 +106,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     break;
                 }
 
+                var flags = ReadInt32(header, 0);
                 var pts = ReadInt64(header, 4);
                 var length = ReadInt32(header, 12);
                 if (length <= 0 || length > 16 * 1024 * 1024)
@@ -95,11 +116,12 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 try
                 {
                     await ReadExactlyAsync(stream, payload, length, token);
-                    decoder.DecodePacket(payload, length, pts);
+                    EnqueueEncodedPacket(flags, pts, payload, length);
+                    payload = null!;
                 }
                 finally
                 {
-                    ArrayPool<byte>.Shared.Return(payload);
+                    if (payload != null) ArrayPool<byte>.Shared.Return(payload);
                 }
             }
         }
@@ -107,8 +129,107 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         catch (Exception ex)
         {
             if (!token.IsCancellationRequested)
-                StatusChanged?.Invoke("Ошибка приёма/декодирования видео: " + ex.Message);
+                StatusChanged?.Invoke("Ошибка приёма видеопотока: " + ex.Message);
         }
+    }
+
+    private void EnqueueEncodedPacket(int flags, long pts, byte[] payload, int length)
+    {
+        const int CodecConfigFlag = 1;
+        const int KeyFrameFlag = 2;
+        lock (_decodeQueueLock)
+        {
+            if ((flags & CodecConfigFlag) != 0)
+            {
+                _codecConfig = new byte[length];
+                Buffer.BlockCopy(payload, 0, _codecConfig, 0, length);
+                if (_decodeQueue.Count >= MaxQueuedPackets)
+                {
+                    ClearDecodeQueue();
+                    _awaitingKeyFrame = true;
+                }
+                var wasEmpty = _decodeQueue.Count == 0;
+                _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
+                if (wasEmpty) SignalDecoder();
+                return;
+            }
+
+            var isKeyFrame = (flags & KeyFrameFlag) != 0;
+            if (_decodeQueue.Count >= MaxQueuedPackets)
+            {
+                ClearDecodeQueue();
+                _awaitingKeyFrame = true;
+            }
+
+            if (_awaitingKeyFrame)
+            {
+                if (!isKeyFrame)
+                {
+                    ArrayPool<byte>.Shared.Return(payload);
+                    return;
+                }
+
+                // Re-send the most recent SPS/PPS immediately before the recovery IDR.
+                if (_codecConfig is { Length: > 0 } config)
+                {
+                    var configBuffer = ArrayPool<byte>.Shared.Rent(config.Length);
+                    Buffer.BlockCopy(config, 0, configBuffer, 0, config.Length);
+                    var wasEmpty = _decodeQueue.Count == 0;
+                    _decodeQueue.Enqueue(new EncodedPacket(CodecConfigFlag, 0, configBuffer, config.Length));
+                    if (wasEmpty) SignalDecoder();
+                }
+                _awaitingKeyFrame = false;
+            }
+
+            var queueWasEmpty = _decodeQueue.Count == 0;
+            _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
+            if (queueWasEmpty) SignalDecoder();
+        }
+    }
+
+    private void SignalDecoder()
+    {
+        try { _decodeSignal.Release(); }
+        catch (SemaphoreFullException) { /* A wake-up is already pending. */ }
+    }
+
+    private async Task DecodeQueuedPacketsAsync(NativeH264Decoder decoder, CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await _decodeSignal.WaitAsync(token);
+                while (!token.IsCancellationRequested)
+                {
+                    EncodedPacket? packet = null;
+                    lock (_decodeQueueLock)
+                    {
+                        if (_decodeQueue.Count > 0)
+                            packet = _decodeQueue.Dequeue();
+                    }
+                    if (packet == null) break;
+                    try { decoder.DecodePacket(packet.Buffer, packet.Length, packet.Pts); }
+                    finally { ArrayPool<byte>.Shared.Return(packet.Buffer); }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested)
+                StatusChanged?.Invoke("Ошибка H.264-декодера: " + ex.Message);
+        }
+        finally
+        {
+            lock (_decodeQueueLock) ClearDecodeQueue();
+        }
+    }
+
+    private void ClearDecodeQueue()
+    {
+        while (_decodeQueue.Count > 0)
+            ArrayPool<byte>.Shared.Return(_decodeQueue.Dequeue().Buffer);
     }
 
     private static Task ReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken token) =>
@@ -154,6 +275,13 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         {
             try { await _receiveTask; } catch { }
             _receiveTask = null;
+        }
+
+        try { _decodeSignal.Release(); } catch { }
+        if (_decodeTask != null)
+        {
+            try { await _decodeTask; } catch { }
+            _decodeTask = null;
         }
 
         _decoder?.Dispose();

@@ -113,6 +113,7 @@ public partial class NativeVideoWindow : Window
             }
             WindowStyle = System.Windows.WindowStyle.None;
             WindowState = WindowState.Maximized;
+            RefreshVideoViewportAfterWindowChange();
         }
         else if (_autoFullscreen)
         {
@@ -122,7 +123,19 @@ public partial class NativeVideoWindow : Window
             Height = _restoreHeight;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             _autoFullscreen = false;
+            RefreshVideoViewportAfterWindowChange();
         }
+    }
+
+    private void RefreshVideoViewportAfterWindowChange()
+    {
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (_closed) return;
+            UpdateLayout();
+            if (_d3dReady)
+                _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
+        }));
     }
 
     // Keep only the newest frame. If rendering falls behind, stale frames are dropped
