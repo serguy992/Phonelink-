@@ -44,7 +44,7 @@ class CaptureService : Service() {
         private const val TAG = "PhoneLinkCapture"
         private const val MAX_QUEUED_FRAMES = 2
         // Do not let a slow receiver display video that is already noticeably stale.
-        private const val MAX_PACKET_AGE_NS = 120_000_000L
+        private const val MAX_PACKET_AGE_NS = 100_000_000L
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
@@ -106,8 +106,8 @@ class CaptureService : Service() {
         val height = ((metrics.heightPixels * scale).toInt() / 2) * 2
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 24)
+            setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
