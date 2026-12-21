@@ -3,7 +3,7 @@ name: Build PhoneLink native Windows app and diagnostics
 on:
   workflow_dispatch:
   push:
-    branches: [ main, feature/native-android-video, feature/d3d11-video-output ]
+    branches: [ main, feature/native-android-video, feature/d3d11-video-output, feature/scrcpy-low-latency-pipeline ]
     paths:
       - 'PhoneLink/**'
       - 'PhoneLink.Android/**'
@@ -70,7 +70,7 @@ jobs:
         with:
           name: PhoneLink-Capture-debug
           path: publish
-      - name: Prepare Android companion, ADB and FFmpeg
+      - name: Prepare Android companion, ADB and FFmpeg shared libraries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -82,16 +82,22 @@ jobs:
           foreach ($dll in @('AdbWinApi.dll','AdbWinUsbApi.dll')) {
             Copy-Item "platform-tools-unpacked/platform-tools/$dll" 'publish/platform-tools/' -ErrorAction Stop
           }
-          $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
-          $asset = $release.assets | Where-Object { $_.name -match '^ffmpeg-.*-win64-lgpl\.zip$' } | Select-Object -First 1
-          if (-not $asset) { throw ('Could not find the FFmpeg Windows x64 LGPL static build. Available assets: ' + (($release.assets | ForEach-Object name) -join ', ')) }
-          Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
-          $ffmpeg = Get-ChildItem 'ffmpeg-unpacked' -Filter ffmpeg.exe -Recurse | Select-Object -First 1
-          if (-not $ffmpeg) { throw 'ffmpeg.exe was not found in the downloaded archive.' }
-          Copy-Item $ffmpeg.FullName 'publish/ffmpeg.exe'
+          # FFmpeg 8.1 LGPL shared DLLs are loaded directly by PhoneLink. No ffmpeg.exe is shipped.
+          $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/latest'
+          $asset = $release.assets | Where-Object { $_.name -eq 'ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip' } | Select-Object -First 1
+          if (-not $asset) { throw ('Could not find the FFmpeg 8.1 Windows x64 LGPL shared build. Available assets: ' + (($release.assets | ForEach-Object name) -join ', ')) }
+          Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg-shared.zip
+          Expand-Archive ffmpeg-shared.zip -DestinationPath ffmpeg-unpacked
       - name: Publish PhoneLink
         run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+      - name: Bundle FFmpeg native libraries
+        shell: pwsh
+        run: |
+          $ffmpegDlls = Get-ChildItem 'ffmpeg-unpacked' -Filter '*.dll' -Recurse
+          if (-not $ffmpegDlls) { throw 'FFmpeg shared DLLs were not found in the downloaded archive.' }
+          Copy-Item $ffmpegDlls.FullName 'publish/'
+          $ffmpegLicense = Get-ChildItem 'ffmpeg-unpacked' -Filter 'LICENSE*' -Recurse | Select-Object -First 1
+          if ($ffmpegLicense) { Copy-Item $ffmpegLicense.FullName 'publish/FFmpeg-LICENSE.txt' }
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - name: Build installer

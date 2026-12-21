@@ -50,7 +50,6 @@ public MainWindow()
     }
 
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
-    private string FfmpegPath => Path.Combine(_baseDir, "ffmpeg.exe");
     private string CaptureApkPath => Path.Combine(_baseDir, "PhoneLink.Capture.apk");
 
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -414,12 +413,6 @@ public MainWindow()
             SetConnectionStatus( "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.");
             return;
         }
-        if (!File.Exists(FfmpegPath))
-        {
-            SetConnectionStatus( "Не найден встроенный H.264-декодер ffmpeg.exe. Переустановите Phone Link.");
-            return;
-        }
-
         try
         {
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
@@ -442,8 +435,24 @@ public MainWindow()
             if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(install);
 
+            var maxSize = int.TryParse(MaxSizeBox.Text.Trim(), out var parsedMaxSize)
+                ? Math.Clamp(parsedMaxSize, 480, 2400) : 1280;
+            var fps = int.TryParse(FpsBox.Text.Trim(), out var parsedFps)
+                ? Math.Clamp(parsedFps, 15, 60) : 30;
+            var bitrateText = BitrateBox.Text.Trim().ToUpperInvariant();
+            var bitrateMultiplier = bitrateText.EndsWith("M") ? 1_000_000L :
+                bitrateText.EndsWith("K") ? 1_000L : 1L;
+            var bitrateNumber = bitrateText.TrimEnd('M', 'K');
+            var maxBitrateUnits = 20_000_000L / bitrateMultiplier;
+            var bitrate = long.TryParse(bitrateNumber, out var parsedBitrate)
+                ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
+                : 4_000_000;
+
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
-                "com.phonelink.capture/.MainActivity");
+                "com.phonelink.capture/.MainActivity",
+                "--ei", "maxSize", maxSize.ToString(),
+                "--ei", "fps", fps.ToString(),
+                "--ei", "bitrate", bitrate.ToString());
 
             _videoWindow = new NativeVideoWindow
             {
@@ -454,12 +463,16 @@ public MainWindow()
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
-            var receiver = new NativeVideoReceiver(FfmpegPath);
+            var receiver = new NativeVideoReceiver();
             _nativeReceiver = receiver;
             _nativeConnectCts = new CancellationTokenSource();
             var connectToken = _nativeConnectCts.Token;
             receiver.FrameReady += (frame, width, height) =>
-                _videoWindow?.PresentFrame(frame, width, height);
+            {
+                var target = _videoWindow;
+                if (target != null) target.PresentFrame(frame, width, height);
+                else System.Buffers.ArrayPool<byte>.Shared.Return(frame);
+            };
             receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => SetConnectionStatus( message));
 
             SetConnectionStatus( "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.");
@@ -572,13 +585,13 @@ public MainWindow()
 
     private void ApplyTheme()
     {
-        var bg = _dark ? Color.FromRgb(28, 31, 38) : Colors.WhiteSmoke;
-        var fg = _dark ? Brushes.WhiteSmoke : Brushes.Black;
+        var bg = _dark ? System.Windows.Media.Color.FromRgb(28, 31, 38) : Colors.WhiteSmoke;
+        var fg = _dark ? System.Windows.Media.Brushes.WhiteSmoke : Brushes.Black;
         Root.Background = new SolidColorBrush(bg);
-        foreach (var element in FindVisualChildren<Control>(Root))
+        foreach (var element in FindVisualChildren<System.Windows.Controls.Control>(Root))
         {
             element.Foreground = fg;
-            if (element is TextBox or ComboBox) element.Background = _dark ? new SolidColorBrush(Color.FromRgb(45, 49, 58)) : Brushes.White;
+            if (element is System.Windows.Controls.TextBox or System.Windows.Controls.ComboBox) element.Background = _dark ? new SolidColorBrush(Color.FromRgb(45, 49, 58)) : Brushes.White;
         }
         ThemeButton.Content = _dark ? "Тёмная тема" : "Светлая тема";
     }

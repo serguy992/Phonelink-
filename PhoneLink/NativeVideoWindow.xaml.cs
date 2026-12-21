@@ -5,19 +5,30 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Input;
 using System.Windows.Threading;
+using WinFormsPanel = System.Windows.Forms.Panel;
+using WinFormsDockStyle = System.Windows.Forms.DockStyle;
+using WinFormsMouseEventArgs = System.Windows.Forms.MouseEventArgs;
+using WinFormsMouseButtons = System.Windows.Forms.MouseButtons;
 using PhoneLink.Video;
+using WpfPoint = System.Windows.Point;
 
 namespace PhoneLink;
 
 public partial class NativeVideoWindow : Window
 {
     private readonly object _frameLock = new();
+    private readonly D3D11VideoRenderer _d3dRenderer = new();
+    private readonly WinFormsPanel _d3dPanel = new() { Dock = WinFormsDockStyle.Fill, BackColor = System.Drawing.Color.Black };
+    private volatile bool _d3dReady;
+    private System.Windows.Point? _d3dGestureStart;
+    private int _lastFrameWidth;
+    private int _lastFrameHeight;
     private byte[]? _pendingFrame;
     private int _pendingWidth;
     private int _pendingHeight;
     private int _updateQueued;
     private WriteableBitmap? _bitmap;
-    private Point? _gestureStart;
+    private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
     public event Action<int, int, int, int, int>? ScreenGesture;
@@ -25,18 +36,69 @@ public partial class NativeVideoWindow : Window
     public int SaturationPercent
     {
         get => Volatile.Read(ref _saturationPercent);
-        set => Volatile.Write(ref _saturationPercent, Math.Clamp(value, 0, 200));
+        set
+        {
+            var clamped = Math.Clamp(value, 0, 200);
+            Volatile.Write(ref _saturationPercent, clamped);
+            _d3dRenderer.SetSaturation(clamped);
+        }
     }
 
     public NativeVideoWindow()
     {
         InitializeComponent();
+        VideoHost.Child = _d3dPanel;
+        VideoHost.Loaded += (_, _) => InitializeD3D11();
+        _d3dPanel.HandleCreated += (_, _) => InitializeD3D11();
+        _d3dPanel.Resize += (_, _) =>
+        {
+            if (_d3dReady) _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
+        };
+        _d3dPanel.MouseDown += D3DPanel_MouseDown;
+        _d3dPanel.MouseUp += D3DPanel_MouseUp;
+    }
+
+    private void InitializeD3D11()
+    {
+        if (_d3dReady || !_d3dPanel.IsHandleCreated || _closed) return;
+        try
+        {
+            _d3dRenderer.Initialize(_d3dPanel.Handle, _d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
+            _d3dRenderer.SetSaturation(SaturationPercent);
+            _d3dReady = true;
+            VideoImage.Visibility = Visibility.Collapsed;
+            EmptyLabel.Visibility = Visibility.Collapsed;
+            VideoHost.Visibility = Visibility.Visible;
+        }
+        catch (Exception ex)
+        {
+            _d3dReady = false;
+            VideoHost.Visibility = Visibility.Collapsed;
+            VideoImage.Visibility = Visibility.Visible;
+            EmptyLabel.Visibility = Visibility.Visible;
+            EmptyLabel.Text = "Direct3D 11 недоступен. Используется совместимый вывод: " + ex.Message;
+        }
     }
 
     // Keep only the newest frame. If rendering falls behind, stale frames are dropped
     // instead of building an ever-growing Dispatcher queue.
     public void PresentFrame(byte[] bgra, int width, int height)
     {
+        if (_d3dReady)
+        {
+            try
+            {
+                _lastFrameWidth = width;
+                _lastFrameHeight = height;
+                _d3dRenderer.Present(bgra, width, height);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bgra);
+            }
+            return;
+        }
+
         lock (_frameLock)
         {
             if (_closed)
@@ -111,6 +173,44 @@ public partial class NativeVideoWindow : Window
         }
     }
 
+    private void D3DPanel_MouseDown(object? sender, WinFormsMouseEventArgs e)
+    {
+        if (e.Button == WinFormsMouseButtons.Left)
+            _d3dGestureStart = new System.Windows.Point(e.X, e.Y);
+    }
+
+    private void D3DPanel_MouseUp(object? sender, WinFormsMouseEventArgs e)
+    {
+        if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart is not System.Windows.Point start) return;
+        _d3dGestureStart = null;
+        var end = new System.Windows.Point(e.X, e.Y);
+        if (!TryMapD3DPoint(start, out var x1, out var y1) ||
+            !TryMapD3DPoint(end, out var x2, out var y2)) return;
+        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
+        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
+    }
+
+    private bool TryMapD3DPoint(System.Windows.Point point, out int x, out int y)
+    {
+        x = y = 0;
+        var width = _lastFrameWidth;
+        var height = _lastFrameHeight;
+        var clientWidth = _d3dPanel.ClientSize.Width;
+        var clientHeight = _d3dPanel.ClientSize.Height;
+        if (width <= 0 || height <= 0 || clientWidth <= 0 || clientHeight <= 0) return false;
+        var scale = Math.Min(clientWidth / (double)width, clientHeight / (double)height);
+        var shownWidth = width * scale;
+        var shownHeight = height * scale;
+        var left = (clientWidth - shownWidth) / 2;
+        var top = (clientHeight - shownHeight) / 2;
+        var px = (point.X - left) / scale;
+        var py = (point.Y - top) / scale;
+        if (px < 0 || py < 0 || px >= width || py >= height) return false;
+        x = (int)px;
+        y = (int)py;
+        return true;
+    }
+
     private void VideoImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _gestureStart = e.GetPosition(VideoImage);
@@ -120,7 +220,7 @@ public partial class NativeVideoWindow : Window
 
     private void VideoImage_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_gestureStart is not Point start) return;
+        if (_gestureStart is not WpfPoint start) return;
         var end = e.GetPosition(VideoImage);
         _gestureStart = null;
         VideoImage.ReleaseMouseCapture();
@@ -132,7 +232,7 @@ public partial class NativeVideoWindow : Window
         e.Handled = true;
     }
 
-    private bool TryMapToScreen(Point point, out int x, out int y)
+    private bool TryMapToScreen(WpfPoint point, out int x, out int y)
     {
         x = y = 0;
         if (_bitmap == null || VideoImage.ActualWidth <= 0 || VideoImage.ActualHeight <= 0) return false;
@@ -162,6 +262,9 @@ public partial class NativeVideoWindow : Window
         }
         VideoImage.Source = null;
         _bitmap = null;
+        _d3dReady = false;
+        _d3dRenderer.Dispose();
+        VideoHost.Child = null;
         base.OnClosed(e);
     }
 }

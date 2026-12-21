@@ -37,6 +37,9 @@ class CaptureService : Service() {
     companion object {
         const val EXTRA_RESULT_CODE = "resultCode"
         const val EXTRA_RESULT_DATA = "resultData"
+        const val EXTRA_MAX_SIZE = "maxSize"
+        const val EXTRA_FPS = "fps"
+        const val EXTRA_BITRATE = "bitrate"
         private const val PORT = 27183
         private const val CHANNEL = "phonelink_capture"
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
@@ -44,7 +47,7 @@ class CaptureService : Service() {
         private const val TAG = "PhoneLinkCapture"
         private const val MAX_QUEUED_FRAMES = 2
         // Do not let a slow receiver display video that is already noticeably stale.
-        private const val MAX_PACKET_AGE_NS = 120_000_000L
+        private const val MAX_PACKET_AGE_NS = 100_000_000L
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
@@ -77,10 +80,13 @@ class CaptureService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         else intent?.getParcelableExtra(EXTRA_RESULT_DATA) as? Intent
         if (data == null || resultCode == 0) { stopSelf(); return START_NOT_STICKY }
+        val maxSize = (intent?.getIntExtra(EXTRA_MAX_SIZE, 1280) ?: 1280).coerceIn(480, 2400)
+        val fps = (intent?.getIntExtra(EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
+        val bitrate = (intent?.getIntExtra(EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
         try {
-            sendStatus("Разрешение получено. Запускаем видеокодер…")
-            startCapture(resultCode, data)
-            sendStatus("Захват активен. Ожидаю подключение компьютера на порту 27183.")
+            sendStatus("Разрешение получено. Запускаем видеокодер: ${maxSize}px, ${fps} FPS…")
+            startCapture(resultCode, data, maxSize, fps, bitrate)
+            sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Ожидаю подключение компьютера на порту 27183.")
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить захват экрана", e)
             sendStatus("ОШИБКА запуска захвата: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}")
@@ -90,7 +96,7 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun startCapture(resultCode: Int, data: Intent) {
+    private fun startCapture(resultCode: Int, data: Intent, maxSize: Int, fps: Int, bitrate: Int) {
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
         projectionCallback = object : MediaProjection.Callback() {
@@ -101,13 +107,13 @@ class CaptureService : Service() {
         }
         projection!!.registerCallback(projectionCallback!!, Handler(Looper.getMainLooper()))
         val metrics = resources.displayMetrics
-        val scale = minOf(1f, 960f / maxOf(metrics.widthPixels, metrics.heightPixels))
+        val scale = minOf(1f, maxSize.toFloat() / maxOf(metrics.widthPixels, metrics.heightPixels))
         val width = ((metrics.widthPixels * scale).toInt() / 2) * 2
         val height = ((metrics.heightPixels * scale).toInt() / 2) * 2
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 24)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
