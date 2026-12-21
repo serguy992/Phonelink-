@@ -450,8 +450,9 @@ public MainWindow()
             var bitrateMultiplier = bitrateText.EndsWith("M") ? 1_000_000L :
                 bitrateText.EndsWith("K") ? 1_000L : 1L;
             var bitrateNumber = bitrateText.TrimEnd('M', 'K');
+            var maxBitrateUnits = 20_000_000L / bitrateMultiplier;
             var bitrate = long.TryParse(bitrateNumber, out var parsedBitrate)
-                ? (int)Math.Clamp(parsedBitrate * bitrateMultiplier, 1_000_000L, 20_000_000L)
+                ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
                 : 4_000_000;
 
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
