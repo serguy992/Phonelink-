@@ -18,7 +18,6 @@ public partial class MainWindow : Window
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
     private PointerTransport? _pointer;
-    private NativeAudioReceiver? _audioReceiver;
     private CancellationTokenSource? _nativeConnectCts;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
@@ -419,9 +418,7 @@ public MainWindow()
         {
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
-            try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27184"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
-            await RunAdbControlAsync("-s", serial, "forward", "tcp:27184", "tcp:27184");
             string install;
             try
             {
@@ -493,20 +490,7 @@ public MainWindow()
                 {
                     SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
-                    SetConnectionStatus("Видео подключено. Подключаем системный звук…");
-                    try
-                    {
-                        var audio = new NativeAudioReceiver();
-                        _audioReceiver = audio;
-                        audio.StatusChanged += message => Dispatcher.BeginInvoke(() => SetConnectionStatus(message));
-                        await audio.StartAsync("127.0.0.1", 27184, connectToken);
-                        SetConnectionStatus("Видео и звук PhoneLink подключены.");
-                    }
-                    catch (Exception audioEx)
-                    {
-                        _audioReceiver = null;
-                        SetConnectionStatus("Видео подключено; звук пока недоступен: " + audioEx.Message);
-                    }
+                    SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
                     SaveSettings();
                     return;
                 }
@@ -557,10 +541,6 @@ public MainWindow()
                 await receiver.DisposeAsync();
             }
             connectCts?.Dispose();
-
-            var audio = _audioReceiver;
-            _audioReceiver = null;
-            if (audio != null) await audio.DisposeAsync();
 
             var pointer = _pointer;
             _pointer = null;
