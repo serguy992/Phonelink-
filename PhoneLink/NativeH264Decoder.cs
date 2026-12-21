@@ -150,8 +150,9 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             var handler = FrameReady;
             if (handler != null)
             {
-                handler.Invoke(buffer, width, height);
+                // FrameReady subscribers take ownership and return the pooled buffer.
                 transferred = true;
+                handler.Invoke(buffer, width, height);
             }
         }
         finally
