@@ -10,7 +10,6 @@ using WinFormsDockStyle = System.Windows.Forms.DockStyle;
 using WinFormsMouseEventArgs = System.Windows.Forms.MouseEventArgs;
 using WinFormsMouseButtons = System.Windows.Forms.MouseButtons;
 using PhoneLink.Video;
-using PhoneLink.Video;
 
 namespace PhoneLink;
 
