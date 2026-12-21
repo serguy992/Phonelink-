@@ -58,16 +58,16 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             throw new OutOfMemoryException("Не удалось выделить буферы H.264 декодера.");
     }
 
-    public void DecodePacket(byte[] encoded, long presentationTimeUs)
+    public void DecodePacket(byte[] encoded, int length, long presentationTimeUs)
     {
         lock (_gate)
         {
             ThrowIfDisposed();
-            if (encoded.Length == 0) return;
+            if (length <= 0 || length > encoded.Length) return;
 
             ffmpeg.av_packet_unref(_packet);
-            Check(ffmpeg.av_new_packet(_packet, encoded.Length), "Не удалось выделить H.264 пакет.");
-            Marshal.Copy(encoded, 0, (IntPtr)_packet->data, encoded.Length);
+            Check(ffmpeg.av_new_packet(_packet, length), "Не удалось выделить H.264 пакет.");
+            Marshal.Copy(encoded, 0, (IntPtr)_packet->data, length);
             _packet->pts = presentationTimeUs;
             _packet->dts = presentationTimeUs;
 
