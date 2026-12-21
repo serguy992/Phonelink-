@@ -140,6 +140,23 @@ class CaptureService : Service() {
         worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
     }
 
+    private fun startPlaybackAudio() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            sendStatus("Звук доступен начиная с Android 10. Видео продолжает работать.")
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            sendStatus("Звук отключён: разрешение не выдано. Видео продолжает работать.")
+            return
+        }
+        try {
+            playbackAudio = PlaybackAudioServer(projection!!) { message -> sendStatus(message) }.also { it.start() }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not start optional audio channel", error)
+            sendStatus("Не удалось запустить звук. Видео продолжает работать.")
+        }
+    }
+
     /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
     private fun drainEncoder() {
         val codec = encoder ?: return
