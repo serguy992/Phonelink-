@@ -36,7 +36,7 @@ public partial class NativeVideoWindow : Window
     private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
-    public event Action<int, int, int, int, int>? ScreenGesture;
+    public event Action<string, int, int>? ScreenPointer;
 
     public int SaturationPercent
     {
@@ -61,9 +61,14 @@ public partial class NativeVideoWindow : Window
         };
         _d3dPanel.MouseDown += D3DPanel_MouseDown;
         _d3dPanel.MouseUp += D3DPanel_MouseUp;
+        _d3dPanel.MouseMove += D3DPanel_MouseMove;
         _d3dPanel.MouseCaptureChanged += (_, _) =>
         {
-            if (!_d3dPanel.Capture) _d3dGestureStart = null;
+            if (!_d3dPanel.Capture && _d3dGestureStart is WpfPoint start)
+            {
+                _d3dGestureStart = null;
+                if (TryMapD3DPoint(start, out var x, out var y)) ScreenPointer?.Invoke("UP", x, y);
+            }
         };
     }
 
@@ -229,6 +234,7 @@ public partial class NativeVideoWindow : Window
         _gestureStartedAt = Environment.TickCount64;
         _d3dGestureStart = start;
         _d3dPanel.Capture = true;
+        if (TryMapD3DPoint(start, out var x, out var y)) ScreenPointer?.Invoke("DOWN", x, y);
     }
 
     private void D3DPanel_MouseUp(object? sender, WinFormsMouseEventArgs e)
@@ -240,8 +246,14 @@ public partial class NativeVideoWindow : Window
         var end = new WpfPoint(e.X, e.Y);
         if (!TryMapD3DPoint(start, out var x1, out var y1) ||
             !TryMapD3DPoint(end, out var x2, out var y2)) return;
-        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
-        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : elapsed);
+        ScreenPointer?.Invoke("UP", x2, y2);
+    }
+
+    private void D3DPanel_MouseMove(object? sender, WinFormsMouseEventArgs e)
+    {
+        if (_d3dGestureStart == null || e.Button != WinFormsMouseButtons.Left) return;
+        if (TryMapD3DPoint(new WpfPoint(e.X, e.Y), out var x, out var y))
+            ScreenPointer?.Invoke("MOVE", x, y);
     }
 
     private bool TryMapD3DPoint(WpfPoint point, out int x, out int y)
@@ -269,6 +281,7 @@ public partial class NativeVideoWindow : Window
     {
         _gestureStartedAt = Environment.TickCount64;
         _gestureStart = e.GetPosition(VideoImage);
+        if (TryMapToScreen(_gestureStart.Value, out var x, out var y)) ScreenPointer?.Invoke("DOWN", x, y);
         VideoImage.CaptureMouse();
         e.Handled = true;
     }
@@ -283,8 +296,7 @@ public partial class NativeVideoWindow : Window
         if (_bitmap == null) return;
         if (!TryMapToScreen(start, out var x1, out var y1) ||
             !TryMapToScreen(end, out var x2, out var y2)) return;
-        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
-        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : elapsed);
+        ScreenPointer?.Invoke("UP", x2, y2);
         e.Handled = true;
     }
 
