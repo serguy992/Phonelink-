@@ -83,8 +83,48 @@ jobs:
             Copy-Item "platform-tools-unpacked/platform-tools/$dll" 'publish/platform-tools/' -ErrorAction Stop
           }
           $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
-          $asset = $release.assets | Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-lgpl.zip' } | Select-Object -First 1
-          if (-not $asset) { throw 'Could not find the FFmpeg Windows x64 build.' }
+          $asset = $release.assets | Where-Object { $_.name -match '^ffmpeg-.*-win64-lgpl\.zip
+          Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
+          $ffmpeg = Get-ChildItem 'ffmpeg-unpacked' -Filter ffmpeg.exe -Recurse | Select-Object -First 1
+          if (-not $ffmpeg) { throw 'ffmpeg.exe was not found in the downloaded archive.' }
+          Copy-Item $ffmpeg.FullName 'publish/ffmpeg.exe'
+      - name: Publish PhoneLink
+        run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' installer/PhoneLink.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
+      - name: Upload test installer
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneLink-Native-Setup
+          path: installer-output/PhoneLink-Setup.exe
+          if-no-files-found: error
+      - name: Publish downloadable GitHub Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: PhoneLink v1.0.${{ github.run_number }}
+          body: |
+            Автоматическая сборка PhoneLink для Windows.
+            Скачайте PhoneLink-Setup.exe и запустите установщик.
+          files: installer-output/PhoneLink-Setup.exe
+          make_latest: true
+          fail_on_unmatched_files: true
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhoneLink-Setup
+          path: installer-output/PhoneLink-Setup.exe
+          if-no-files-found: error
+ } | Select-Object -First 1
+          if (-not $asset) { throw ('Could not find the FFmpeg Windows x64 LGPL static build. Available assets: ' + (($release.assets | ForEach-Object name) -join ', ')) }
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
           $ffmpeg = Get-ChildItem 'ffmpeg-unpacked' -Filter ffmpeg.exe -Recurse | Select-Object -First 1
