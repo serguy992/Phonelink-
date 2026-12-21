@@ -20,7 +20,12 @@ public partial class NativeVideoWindow : Window
     private readonly D3D11VideoRenderer _d3dRenderer = new();
     private readonly WinFormsPanel _d3dPanel = new() { Dock = WinFormsDockStyle.Fill, BackColor = System.Drawing.Color.Black };
     private volatile bool _d3dReady;
+    private readonly object _renderLock = new();
+    private byte[]? _renderFrame;
+    private int _renderWidth, _renderHeight;
+    private bool _renderRunning;
     private WpfPoint? _d3dGestureStart;
+    private long _gestureStartedAt;
     private int _lastFrameWidth;
     private int _lastFrameHeight;
     private byte[]? _pendingFrame;
@@ -31,7 +36,7 @@ public partial class NativeVideoWindow : Window
     private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
-    public event Action<int, int, int, int, int>? ScreenGesture;
+    public event Action<string, int, int>? ScreenPointer;
 
     public int SaturationPercent
     {
@@ -56,6 +61,15 @@ public partial class NativeVideoWindow : Window
         };
         _d3dPanel.MouseDown += D3DPanel_MouseDown;
         _d3dPanel.MouseUp += D3DPanel_MouseUp;
+        _d3dPanel.MouseMove += D3DPanel_MouseMove;
+        _d3dPanel.MouseCaptureChanged += (_, _) =>
+        {
+            if (!_d3dPanel.Capture && _d3dGestureStart is WpfPoint start)
+            {
+                _d3dGestureStart = null;
+                if (TryMapD3DPoint(start, out var x, out var y)) ScreenPointer?.Invoke("UP", x, y);
+            }
+        };
     }
 
     private void InitializeD3D11()
@@ -86,15 +100,18 @@ public partial class NativeVideoWindow : Window
     {
         if (_d3dReady)
         {
-            try
+            lock (_renderLock)
             {
-                _lastFrameWidth = width;
-                _lastFrameHeight = height;
-                _d3dRenderer.Present(bgra, width, height);
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bgra);
+                if (_closed) { ArrayPool<byte>.Shared.Return(bgra); return; }
+                if (_renderFrame != null) ArrayPool<byte>.Shared.Return(_renderFrame);
+                _renderFrame = bgra;
+                _renderWidth = width;
+                _renderHeight = height;
+                if (!_renderRunning)
+                {
+                    _renderRunning = true;
+                    _ = Task.Run(RenderLatestFrames);
+                }
             }
             return;
         }
@@ -119,6 +136,42 @@ public partial class NativeVideoWindow : Window
 
         if (Interlocked.Exchange(ref _updateQueued, 1) == 0)
             Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(ApplyPendingFrame));
+    }
+
+    // One render worker, one replaceable pending frame. Rendering never blocks
+    // the decoder on GPU presentation, and old decoded frames cannot accumulate.
+    private void RenderLatestFrames()
+    {
+        while (true)
+        {
+            byte[]? frame;
+            int width, height;
+            lock (_renderLock)
+            {
+                frame = _renderFrame;
+                if (frame == null || _closed)
+                {
+                    if (frame != null) ArrayPool<byte>.Shared.Return(frame);
+                    _renderFrame = null;
+                    _renderRunning = false;
+                    return;
+                }
+                width = _renderWidth;
+                height = _renderHeight;
+                _renderFrame = null;
+            }
+            try
+            {
+                _lastFrameWidth = width;
+                _lastFrameHeight = height;
+                _d3dRenderer.Present(frame, width, height);
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.BeginInvoke(new Action(() => EmptyLabel.Text = "Ошибка вывода видео: " + ex.Message));
+            }
+            finally { ArrayPool<byte>.Shared.Return(frame); }
+        }
     }
 
     private void ApplyPendingFrame()
@@ -175,19 +228,31 @@ public partial class NativeVideoWindow : Window
 
     private void D3DPanel_MouseDown(object? sender, WinFormsMouseEventArgs e)
     {
-        if (e.Button == WinFormsMouseButtons.Left)
-            _d3dGestureStart = new WpfPoint(e.X, e.Y);
+        if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart != null) return;
+        var start = new WpfPoint(e.X, e.Y);
+        if (!TryMapD3DPoint(start, out _, out _)) return;
+        _gestureStartedAt = Environment.TickCount64;
+        _d3dGestureStart = start;
+        _d3dPanel.Capture = true;
+        if (TryMapD3DPoint(start, out var x, out var y)) ScreenPointer?.Invoke("DOWN", x, y);
     }
 
     private void D3DPanel_MouseUp(object? sender, WinFormsMouseEventArgs e)
     {
         if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart is not WpfPoint start) return;
         _d3dGestureStart = null;
+        _d3dPanel.Capture = false;
         var end = new WpfPoint(e.X, e.Y);
-        if (!TryMapD3DPoint(start, out var x1, out var y1) ||
-            !TryMapD3DPoint(end, out var x2, out var y2)) return;
-        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
-        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
+        if (!TryMapD3DPoint(end, out var x2, out var y2) &&
+            !TryMapD3DPoint(start, out x2, out y2)) return;
+        ScreenPointer?.Invoke("UP", x2, y2);
+    }
+
+    private void D3DPanel_MouseMove(object? sender, WinFormsMouseEventArgs e)
+    {
+        if (_d3dGestureStart == null || e.Button != WinFormsMouseButtons.Left) return;
+        if (TryMapD3DPoint(new WpfPoint(e.X, e.Y), out var x, out var y))
+            ScreenPointer?.Invoke("MOVE", x, y);
     }
 
     private bool TryMapD3DPoint(WpfPoint point, out int x, out int y)
@@ -211,9 +276,27 @@ public partial class NativeVideoWindow : Window
         return true;
     }
 
+    private void VideoImage_MouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_gestureStart != null && e.LeftButton == MouseButtonState.Pressed &&
+            TryMapToScreen(e.GetPosition(VideoImage), out var x, out var y))
+            ScreenPointer?.Invoke("MOVE", x, y);
+    }
+
+    private void VideoImage_LostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_gestureStart is WpfPoint start)
+        {
+            _gestureStart = null;
+            if (TryMapToScreen(start, out var x, out var y)) ScreenPointer?.Invoke("UP", x, y);
+        }
+    }
+
     private void VideoImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        _gestureStartedAt = Environment.TickCount64;
         _gestureStart = e.GetPosition(VideoImage);
+        if (TryMapToScreen(_gestureStart.Value, out var x, out var y)) ScreenPointer?.Invoke("DOWN", x, y);
         VideoImage.CaptureMouse();
         e.Handled = true;
     }
@@ -221,14 +304,13 @@ public partial class NativeVideoWindow : Window
     private void VideoImage_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_gestureStart is not WpfPoint start) return;
+        var elapsed = (int)Math.Clamp(Environment.TickCount64 - _gestureStartedAt, 100L, 3000L);
         var end = e.GetPosition(VideoImage);
         _gestureStart = null;
         VideoImage.ReleaseMouseCapture();
-        if (_bitmap == null) return;
-        if (!TryMapToScreen(start, out var x1, out var y1) ||
-            !TryMapToScreen(end, out var x2, out var y2)) return;
-        var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
-        ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
+        if (!TryMapToScreen(end, out var x2, out var y2) &&
+            !TryMapToScreen(start, out x2, out y2)) return;
+        ScreenPointer?.Invoke("UP", x2, y2);
         e.Handled = true;
     }
 
@@ -259,6 +341,11 @@ public partial class NativeVideoWindow : Window
                 ArrayPool<byte>.Shared.Return(_pendingFrame);
                 _pendingFrame = null;
             }
+        }
+        lock (_renderLock)
+        {
+            if (_renderFrame != null) ArrayPool<byte>.Shared.Return(_renderFrame);
+            _renderFrame = null;
         }
         VideoImage.Source = null;
         _bitmap = null;
