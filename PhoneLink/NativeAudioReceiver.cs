@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
 using NAudio.Wave;
+using Concentus.Structs;
 
 namespace PhoneLink;
 
@@ -33,15 +34,24 @@ public sealed class NativeAudioReceiver : IAsyncDisposable
     {
         var stream = _client.GetStream();
         var header = new byte[4];
-        var payload = new byte[8192];
+        var packet = new byte[1275];
+        var samples = new short[1920];
+        var pcmBytes = new byte[3840];
+        var decoder = new OpusDecoder(48000, 2);
         while (!token.IsCancellationRequested)
         {
             await ReadExactlyAsync(stream, header, token).ConfigureAwait(false);
             var length = BinaryPrimitives.ReadInt32BigEndian(header);
-            if (length <= 0 || length > payload.Length || (length & 3) != 0)
-                throw new InvalidDataException("Invalid audio packet size: " + length);
-            await ReadExactlyAsync(stream, payload.AsMemory(0, length), token).ConfigureAwait(false);
-            _buffer?.AddSamples(payload, 0, length);
+            if (length <= 0 || length > packet.Length)
+                throw new InvalidDataException("Invalid Opus packet size: " + length);
+            await ReadExactlyAsync(stream, packet.AsMemory(0, length), token).ConfigureAwait(false);
+            var decodedSamples = decoder.Decode(packet, 0, length, samples, 0, 960, false);
+            if (decodedSamples > 0)
+            {
+                var byteCount = decodedSamples * 2 * sizeof(short);
+                Buffer.BlockCopy(samples, 0, pcmBytes, 0, byteCount);
+                _buffer?.AddSamples(pcmBytes, 0, byteCount);
+            }
         }
     }
 
