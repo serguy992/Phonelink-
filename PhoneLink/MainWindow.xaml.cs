@@ -513,8 +513,12 @@ public MainWindow()
         }
     }
 
+    // Serialize input commands so rapid gestures cannot overtake each other.
+    private readonly SemaphoreSlim _screenInputLock = new(1, 1);
+
     private async Task SendScreenGestureAsync(string serial, int x1, int y1, int x2, int y2, int duration)
     {
+        await _screenInputLock.WaitAsync();
         try
         {
             if (duration == 0)
@@ -527,6 +531,7 @@ public MainWindow()
         {
             Dispatcher.BeginInvoke(() => SetConnectionStatus("Не удалось передать касание на телефон: " + ex.Message));
         }
+        finally { _screenInputLock.Release(); }
     }
 
     private async void Stop_Click(object sender, RoutedEventArgs e)
