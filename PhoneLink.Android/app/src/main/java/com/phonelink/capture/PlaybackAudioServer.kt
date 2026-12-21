@@ -6,6 +6,8 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.util.Log
+import org.concentus.OpusApplication
+import org.concentus.OpusEncoder
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
@@ -47,12 +49,27 @@ class PlaybackAudioServer(private val projection: MediaProjection, private val o
             recorder = record
             record.startRecording()
             onStatus("Звук подключён отдельным каналом (48 кГц).")
-            val bytes = ByteArray(3840)
-            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 16384))
+            val encoder = OpusEncoder(48000, 2, OpusApplication.OPUS_APPLICATION_AUDIO)
+            encoder.setBitrate(96000)
+            val pcm = ShortArray(1920) // 20 ms, 960 samples per channel, stereo.
+            val packet = ByteArray(1275)
+            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 8192))
             while (running.get() && !socket.isClosed) {
-                val count = record.read(bytes, 0, bytes.size, AudioRecord.READ_BLOCKING)
-                if (count > 0) { output.writeInt(count); output.write(bytes, 0, count); output.flush() }
-                else if (count < 0) throw IllegalStateException("AudioRecord.read returned $count")
+                var samplesRead = 0
+                while (samplesRead < pcm.size && running.get()) {
+                    val count = record.read(pcm, samplesRead, pcm.size - samplesRead, AudioRecord.READ_BLOCKING)
+                    if (count < 0) throw IllegalStateException("AudioRecord.read returned $count")
+                    if (count == 0) break
+                    samplesRead += count
+                }
+                if (samplesRead == pcm.size) {
+                    val encoded = encoder.encode(pcm, 0, 960, packet, 0, packet.size)
+                    if (encoded > 0) {
+                        output.writeInt(encoded)
+                        output.write(packet, 0, encoded)
+                        output.flush()
+                    }
+                }
             }
         } catch (error: Exception) {
             if (running.get()) { Log.w(TAG, "Audio channel stopped independently", error); onStatus("Звук недоступен. Видео продолжает работать.") }
