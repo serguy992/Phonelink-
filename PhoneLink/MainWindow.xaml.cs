@@ -585,13 +585,13 @@ public MainWindow()
 
     private void ApplyTheme()
     {
-        var bg = _dark ? Color.FromRgb(28, 31, 38) : Colors.WhiteSmoke;
-        var fg = _dark ? Brushes.WhiteSmoke : Brushes.Black;
+        var bg = _dark ? System.Windows.Media.Color.FromRgb(28, 31, 38) : Colors.WhiteSmoke;
+        var fg = _dark ? System.Windows.Media.Brushes.WhiteSmoke : Brushes.Black;
         Root.Background = new SolidColorBrush(bg);
-        foreach (var element in FindVisualChildren<Control>(Root))
+        foreach (var element in FindVisualChildren<System.Windows.Controls.Control>(Root))
         {
             element.Foreground = fg;
-            if (element is TextBox or ComboBox) element.Background = _dark ? new SolidColorBrush(Color.FromRgb(45, 49, 58)) : Brushes.White;
+            if (element is System.Windows.Controls.TextBox or System.Windows.Controls.ComboBox) element.Background = _dark ? new SolidColorBrush(Color.FromRgb(45, 49, 58)) : Brushes.White;
         }
         ThemeButton.Content = _dark ? "Тёмная тема" : "Светлая тема";
     }
