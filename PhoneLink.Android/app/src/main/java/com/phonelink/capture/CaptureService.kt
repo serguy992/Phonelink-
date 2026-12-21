@@ -40,6 +40,7 @@ class CaptureService : Service() {
         const val EXTRA_MAX_SIZE = "maxSize"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
+        const val EXTRA_AUDIO = "audio"
         private const val PORT = 27183
         private const val CHANNEL = "phonelink_capture"
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
@@ -65,6 +66,7 @@ class CaptureService : Service() {
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
     private var encoderWorker: Thread? = null
+    private var playbackAudio: PlaybackAudioServer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -83,9 +85,11 @@ class CaptureService : Service() {
         val maxSize = (intent?.getIntExtra(EXTRA_MAX_SIZE, 1280) ?: 1280).coerceIn(480, 2400)
         val fps = (intent?.getIntExtra(EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
         val bitrate = (intent?.getIntExtra(EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
+        val audioEnabled = intent?.getBooleanExtra(EXTRA_AUDIO, false) ?: false
         try {
             sendStatus("Разрешение получено. Запускаем видеокодер: ${maxSize}px, ${fps} FPS…")
             startCapture(resultCode, data, maxSize, fps, bitrate)
+            if (audioEnabled) startPlaybackAudio()
             sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Ожидаю подключение компьютера на порту 27183.")
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить захват экрана", e)
