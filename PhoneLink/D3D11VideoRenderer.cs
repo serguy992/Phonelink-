@@ -161,7 +161,7 @@ public sealed class D3D11VideoRenderer : IDisposable
             var saturation = new ColorControls { Value = _saturation };
             _context.UpdateSubresource(in saturation, _colorControls!, 0, 0, 0, null);
 
-            _context.OMSetRenderTargets(_backBufferView);
+            _context.OMSetRenderTargets(_backBufferView!);
             _context.ClearRenderTargetView(_backBufferView!, new Color4(0f, 0f, 0f, 1f));
 
             var viewport = CalculateViewport(width, height);
