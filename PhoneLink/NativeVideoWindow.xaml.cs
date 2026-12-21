@@ -241,11 +241,10 @@ public partial class NativeVideoWindow : Window
     {
         if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart is not WpfPoint start) return;
         _d3dGestureStart = null;
-        var elapsed = (int)Math.Clamp(Environment.TickCount64 - _gestureStartedAt, 100L, 3000L);
         _d3dPanel.Capture = false;
         var end = new WpfPoint(e.X, e.Y);
-        if (!TryMapD3DPoint(start, out var x1, out var y1) ||
-            !TryMapD3DPoint(end, out var x2, out var y2)) return;
+        if (!TryMapD3DPoint(end, out var x2, out var y2) &&
+            !TryMapD3DPoint(start, out x2, out y2)) return;
         ScreenPointer?.Invoke("UP", x2, y2);
     }
 
@@ -309,9 +308,8 @@ public partial class NativeVideoWindow : Window
         var end = e.GetPosition(VideoImage);
         _gestureStart = null;
         VideoImage.ReleaseMouseCapture();
-        if (_bitmap == null) return;
-        if (!TryMapToScreen(start, out var x1, out var y1) ||
-            !TryMapToScreen(end, out var x2, out var y2)) return;
+        if (!TryMapToScreen(end, out var x2, out var y2) &&
+            !TryMapToScreen(start, out x2, out y2)) return;
         ScreenPointer?.Invoke("UP", x2, y2);
         e.Handled = true;
     }
