@@ -43,6 +43,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        captureMaxSize = (intent?.getIntExtra(CaptureService.EXTRA_MAX_SIZE, 1280) ?: 1280).coerceIn(480, 2400)
+        captureFps = (intent?.getIntExtra(CaptureService.EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
+        captureBitrate = (intent?.getIntExtra(CaptureService.EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
         status = TextView(this).apply {
             text = "PhoneLink: разрешите захват экрана, затем подключите компьютер."
             textSize = 16f
@@ -75,6 +78,9 @@ class MainActivity : Activity() {
         val service = Intent(this, CaptureService::class.java).apply {
             putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
             putExtra(CaptureService.EXTRA_RESULT_DATA, data)
+            putExtra(CaptureService.EXTRA_MAX_SIZE, captureMaxSize)
+            putExtra(CaptureService.EXTRA_FPS, captureFps)
+            putExtra(CaptureService.EXTRA_BITRATE, captureBitrate)
         }
         try {
             startForegroundService(service)
