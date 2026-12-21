@@ -340,6 +340,8 @@ class CaptureService : Service() {
     private fun stopCaptureResources() {
         running.set(false)
         synchronized(queueLock) { queueLock.notifyAll() }
+        try { playbackAudio?.stop() } catch (_: Exception) { }
+        playbackAudio = null
         try { activeClient?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
         try { encoderWorker?.interrupt(); encoderWorker?.join(1000) } catch (_: Exception) { }
