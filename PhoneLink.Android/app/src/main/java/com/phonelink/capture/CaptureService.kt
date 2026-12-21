@@ -16,7 +16,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.WindowManager
 import android.util.Log
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
@@ -65,6 +69,16 @@ class CaptureService : Service() {
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
     private var encoderWorker: Thread? = null
+    private val encoderLock = Object()
+    private var captureMaxSize = 1280
+    private var captureFps = 30
+    private var captureBitrate = 4_000_000
+    @Volatile private var captureWidth = 0
+    @Volatile private var captureHeight = 0
+    private var displayManager: DisplayManager? = null
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var displayThread: HandlerThread? = null
+    private var codecConfigVersion = 0
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -96,7 +110,37 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun readCurrentDisplayMetrics(): DisplayMetrics {
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+        return metrics
+    }
+
+    private fun scaledCaptureSize(metrics: DisplayMetrics): Pair<Int, Int> {
+        val scale = minOf(1f, captureMaxSize.toFloat() / maxOf(metrics.widthPixels, metrics.heightPixels))
+        val width = (((metrics.widthPixels * scale).toInt() / 2) * 2).coerceAtLeast(2)
+        val height = (((metrics.heightPixels * scale).toInt() / 2) * 2).coerceAtLeast(2)
+        return width to height
+    }
+
+    private fun createEncoder(width: Int, height: Int): MediaCodec {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, captureBitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, captureFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        }
+    }
+
     private fun startCapture(resultCode: Int, data: Intent, maxSize: Int, fps: Int, bitrate: Int) {
+        captureMaxSize = maxSize
+        captureFps = fps
+        captureBitrate = bitrate
         val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         projection = manager.getMediaProjection(resultCode, data)
         projectionCallback = object : MediaProjection.Callback() {
@@ -106,22 +150,14 @@ class CaptureService : Service() {
             }
         }
         projection!!.registerCallback(projectionCallback!!, Handler(Looper.getMainLooper()))
-        val metrics = resources.displayMetrics
-        val scale = minOf(1f, maxSize.toFloat() / maxOf(metrics.widthPixels, metrics.heightPixels))
-        val width = ((metrics.widthPixels * scale).toInt() / 2) * 2
-        val height = ((metrics.heightPixels * scale).toInt() / 2) * 2
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-        }
-        encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        }
-        val surface = encoder!!.createInputSurface()
-        encoder!!.start()
+        val metrics = readCurrentDisplayMetrics()
+        val (width, height) = scaledCaptureSize(metrics)
+        captureWidth = width
+        captureHeight = height
+        val initialEncoder = createEncoder(width, height)
+        val surface = initialEncoder.createInputSurface()
+        initialEncoder.start()
+        encoder = initialEncoder
         display = projection!!.createVirtualDisplay(
             "PhoneLink", width, height, metrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
@@ -129,16 +165,83 @@ class CaptureService : Service() {
         synchronized(queueLock) {
             packetQueue.clear()
             codecConfig.clear()
+            codecConfigVersion = 0
             waitingForKeyFrame = true
         }
         running.set(true)
-        encoderWorker = Thread({ drainEncoder() }, "PhoneLink-EncoderDrain").also { it.start() }
+        encoderWorker = Thread({ drainEncoder(initialEncoder) }, "PhoneLink-EncoderDrain").also { it.start() }
         worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
+        registerDisplayRotationListener()
+    }
+
+    private fun registerDisplayRotationListener() {
+        val thread = HandlerThread("PhoneLink-DisplayConfig").also { it.start() }
+        displayThread = thread
+        val handler = Handler(thread.looper)
+        val manager = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY && running.get()) {
+                    handler.postDelayed({ reconfigureForCurrentOrientation() }, 180)
+                }
+            }
+        }
+        displayManager = manager
+        displayListener = listener
+        manager.registerDisplayListener(listener, handler)
+    }
+
+    // Recreate the encoder surface when Android changes the physical display aspect
+    // ratio. Keeping portrait encoder dimensions for a landscape game shrinks the image.
+    private fun reconfigureForCurrentOrientation() {
+        val metrics = readCurrentDisplayMetrics()
+        val (width, height) = scaledCaptureSize(metrics)
+        if (width == captureWidth && height == captureHeight) return
+
+        synchronized(encoderLock) {
+            if (!running.get() || (width == captureWidth && height == captureHeight)) return
+            sendStatus("Поворот экрана: перестраиваю видеокодер \${width}×\${height}…")
+            val oldWorker = encoderWorker
+            oldWorker?.interrupt()
+            try { oldWorker?.join(700) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+
+            val oldEncoder = encoder
+            try { display?.setSurface(null) } catch (_: Exception) { }
+            try { oldEncoder?.stop() } catch (_: Exception) { }
+            try { oldEncoder?.release() } catch (_: Exception) { }
+
+            try {
+                val nextEncoder = createEncoder(width, height)
+                val nextSurface = nextEncoder.createInputSurface()
+                nextEncoder.start()
+                display?.resize(width, height, metrics.densityDpi)
+                display?.setSurface(nextSurface)
+                encoder = nextEncoder
+                captureWidth = width
+                captureHeight = height
+                synchronized(queueLock) {
+                    packetQueue.clear()
+                    codecConfig.clear()
+                    waitingForKeyFrame = true
+                    queueLock.notifyAll()
+                }
+                encoderWorker = Thread({ drainEncoder(nextEncoder) }, "PhoneLink-EncoderDrain").also { it.start() }
+                requestSyncFrame(nextEncoder)
+                sendStatus("Видеокодер перестроен: \${width}×\${height}.")
+            } catch (e: Exception) {
+                Log.e(TAG, "Не удалось перестроить видеокодер после поворота", e)
+                sendStatus("Ошибка смены ориентации видео: \${e.message ?: e.javaClass.simpleName}")
+            }
+        }
     }
 
     /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
-    private fun drainEncoder() {
-        val codec = encoder ?: return
+    private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         while (running.get() && !Thread.currentThread().isInterrupted) {
             try {
@@ -154,6 +257,7 @@ class CaptureService : Service() {
                         synchronized(queueLock) {
                             codecConfig.clear()
                             codecConfig.addAll(configs)
+                            codecConfigVersion++
                             queueLock.notifyAll()
                         }
                     }
@@ -210,10 +314,10 @@ class CaptureService : Service() {
         if (requestKeyFrame) requestSyncFrame()
     }
 
-    private fun requestSyncFrame() {
+    private fun requestSyncFrame(codec: MediaCodec? = encoder) {
         try {
             val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
-            encoder?.setParameters(params)
+            codec?.setParameters(params)
         } catch (e: Exception) {
             Log.w(TAG, "Не удалось запросить ключевой кадр", e)
         }
@@ -261,28 +365,36 @@ class CaptureService : Service() {
         output.writeInt(1)
         output.writeInt(width)
         output.writeInt(height)
-        synchronized(queueLock) {
-            packetQueue.clear()
-            waitingForKeyFrame = true
-            codecConfig.forEach { writePacket(output, 1, 0L, it) }
+        var sentConfigVersion = -1
+        val initialConfig = synchronized(queueLock) {
+            sentConfigVersion = codecConfigVersion
+            codecConfig.toList()
         }
+        initialConfig.forEach { writePacket(output, 1, 0L, it) }
         requestSyncFrame()
         output.flush()
 
         while (running.get() && !socket.isClosed) {
-            val packet = synchronized(queueLock) {
+            var packet: VideoPacket? = null
+            var changedConfig: List<ByteArray> = emptyList()
+            synchronized(queueLock) {
                 while (packetQueue.isEmpty() && running.get() && !socket.isClosed) {
                     try { queueLock.wait(250) } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         return
                     }
                 }
-                if (packetQueue.isEmpty()) null else packetQueue.removeFirst()
-            } ?: continue
+                if (packetQueue.isNotEmpty()) {
+                    packet = packetQueue.removeFirst()
+                    if ((packet!!.flags and 2) != 0 && codecConfigVersion != sentConfigVersion) {
+                        changedConfig = codecConfig.toList()
+                        sentConfigVersion = codecConfigVersion
+                    }
+                }
+            }
+            val next = packet ?: continue
 
-            // If TCP backpressure made this packet stale, discard the queued GOP and
-            // resume from a fresh key frame instead of delivering seconds-old video.
-            if (System.nanoTime() - packet.queuedAtNs > MAX_PACKET_AGE_NS) {
+            if (System.nanoTime() - next.queuedAtNs > MAX_PACKET_AGE_NS) {
                 synchronized(queueLock) {
                     packetQueue.clear()
                     waitingForKeyFrame = true
@@ -291,7 +403,8 @@ class CaptureService : Service() {
                 continue
             }
 
-            writePacket(output, packet.flags, packet.pts, packet.bytes)
+            changedConfig.forEach { writePacket(output, 1, 0L, it) }
+            writePacket(output, next.flags, next.pts, next.bytes)
             output.flush()
         }
     }
@@ -318,6 +431,11 @@ class CaptureService : Service() {
 
     private fun stopCaptureResources() {
         running.set(false)
+        try { displayListener?.let { displayManager?.unregisterDisplayListener(it) } } catch (_: Exception) { }
+        displayListener = null
+        displayManager = null
+        try { displayThread?.quitSafely() } catch (_: Exception) { }
+        displayThread = null
         synchronized(queueLock) { queueLock.notifyAll() }
         try { activeClient?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
