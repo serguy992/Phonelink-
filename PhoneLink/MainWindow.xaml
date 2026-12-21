@@ -85,7 +85,7 @@
                         </DockPanel>
                         <Slider x:Name="SaturationSlider" Minimum="0" Maximum="200" Value="100" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SaturationSlider_ValueChanged"/>
                         <TextBlock Text="100% — исходные цвета; выше — насыщеннее, ниже — спокойнее. Коррекция выполняется на компьютере и не меняет видеопоток телефона." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,4,0,0"/>
-                        <CheckBox x:Name="AudioCheck" Content="Передавать звук телефона" IsChecked="True" Margin="0,14,0,0"/>
+                        <CheckBox x:Name="AudioCheck" Content="Передавать звук телефона (отдельный канал)" IsChecked="False" Margin="0,14,0,0"/>
                         <CheckBox x:Name="ScreenOffCheck" Content="Выключать экран телефона при трансляции" Margin="0,8,0,0"/>
                         <CheckBox x:Name="AlwaysOnTopCheck" Content="Окно телефона поверх остальных программ" Margin="0,8,0,0" Checked="WindowOption_Changed" Unchecked="WindowOption_Changed"/>
                         <TextBlock Text="При выключении экрана телефон продолжает работать; нагрев зависит от нагрузки и зарядки." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,6,0,0"/>
