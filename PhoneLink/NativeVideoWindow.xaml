@@ -6,7 +6,7 @@
         MinWidth="320" MinHeight="240" Background="#101318" WindowStartupLocation="CenterScreen">
     <Grid>
         <wfi:WindowsFormsHost x:Name="VideoHost" Visibility="Visible"/>
-        <Image x:Name="VideoImage" Stretch="Uniform" SnapsToDevicePixels="True" MouseLeftButtonDown="VideoImage_MouseLeftButtonDown" MouseLeftButtonUp="VideoImage_MouseLeftButtonUp"/>
+        <Image x:Name="VideoImage" Stretch="Uniform" SnapsToDevicePixels="True" MouseMove="VideoImage_MouseMove" LostMouseCapture="VideoImage_LostMouseCapture" MouseLeftButtonDown="VideoImage_MouseLeftButtonDown" MouseLeftButtonUp="VideoImage_MouseLeftButtonUp"/>
         <TextBlock x:Name="EmptyLabel" Text="Ожидание видеопотока телефона…" Foreground="#D7DFEA"
                    HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16"/>
     </Grid>
