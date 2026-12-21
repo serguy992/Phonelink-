@@ -47,7 +47,7 @@ class CaptureService : Service() {
         private const val TAG = "PhoneLinkCapture"
         private const val MAX_QUEUED_FRAMES = 2
         // Do not let a slow receiver display video that is already noticeably stale.
-        private const val MAX_PACKET_AGE_NS = 100_000_000L
+        private const val MAX_PACKET_AGE_NS = 60_000_000L
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
@@ -235,7 +235,7 @@ class CaptureService : Service() {
                 activeClient = client
                 try {
                     client.tcpNoDelay = true
-                    client.sendBufferSize = 64 * 1024
+                    client.sendBufferSize = 16 * 1024
                     client.use { streamTo(it, width, height) }
                 } catch (e: Exception) {
                     if (running.get()) {
@@ -256,7 +256,7 @@ class CaptureService : Service() {
     }
 
     private fun streamTo(socket: Socket, width: Int, height: Int) {
-        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
+        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 8 * 1024))
         output.write(byteArrayOf(0x50, 0x4c, 0x4e, 0x4b))
         output.writeInt(1)
         output.writeInt(width)
