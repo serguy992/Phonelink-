@@ -40,6 +40,7 @@ class CaptureService : Service() {
         const val EXTRA_MAX_SIZE = "maxSize"
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
+        const val EXTRA_AUDIO = "audio"
         private const val PORT = 27183
         private const val CHANNEL = "phonelink_capture"
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
@@ -65,6 +66,7 @@ class CaptureService : Service() {
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
     private var encoderWorker: Thread? = null
+    private var playbackAudio: PlaybackAudioServer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -83,9 +85,11 @@ class CaptureService : Service() {
         val maxSize = (intent?.getIntExtra(EXTRA_MAX_SIZE, 1280) ?: 1280).coerceIn(480, 2400)
         val fps = (intent?.getIntExtra(EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
         val bitrate = (intent?.getIntExtra(EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
+        val audioEnabled = intent?.getBooleanExtra(EXTRA_AUDIO, false) ?: false
         try {
             sendStatus("Разрешение получено. Запускаем видеокодер: ${maxSize}px, ${fps} FPS…")
             startCapture(resultCode, data, maxSize, fps, bitrate)
+            if (audioEnabled) startPlaybackAudio()
             sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Ожидаю подключение компьютера на порту 27183.")
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить захват экрана", e)
@@ -134,6 +138,23 @@ class CaptureService : Service() {
         running.set(true)
         encoderWorker = Thread({ drainEncoder() }, "PhoneLink-EncoderDrain").also { it.start() }
         worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
+    }
+
+    private fun startPlaybackAudio() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            sendStatus("Звук доступен начиная с Android 10. Видео продолжает работать.")
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            sendStatus("Звук отключён: разрешение не выдано. Видео продолжает работать.")
+            return
+        }
+        try {
+            playbackAudio = PlaybackAudioServer(projection!!) { message -> sendStatus(message) }.also { it.start() }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not start optional audio channel", error)
+            sendStatus("Не удалось запустить звук. Видео продолжает работать.")
+        }
     }
 
     /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
@@ -319,6 +340,8 @@ class CaptureService : Service() {
     private fun stopCaptureResources() {
         running.set(false)
         synchronized(queueLock) { queueLock.notifyAll() }
+        try { playbackAudio?.stop() } catch (_: Exception) { }
+        playbackAudio = null
         try { activeClient?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
         try { encoderWorker?.interrupt(); encoderWorker?.join(1000) } catch (_: Exception) { }

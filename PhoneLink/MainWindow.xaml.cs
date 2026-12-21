@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
     private PointerTransport? _pointer;
+    private NativeAudioReceiver? _audioReceiver;
     private CancellationTokenSource? _nativeConnectCts;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
@@ -418,7 +419,14 @@ public MainWindow()
         {
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
+            try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27184"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
+            var audioEnabled = AudioCheck.IsChecked == true;
+            if (audioEnabled)
+            {
+                try { await RunAdbControlAsync("-s", serial, "forward", "tcp:27184", "tcp:27184"); }
+                catch { audioEnabled = false; SetConnectionStatus("Аудиоканал не подготовлен. Видео запустится без звука."); }
+            }
             string install;
             try
             {
@@ -449,11 +457,18 @@ public MainWindow()
                 ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
                 : 4_000_000;
 
+            if (audioEnabled)
+            {
+                try { await RunAdbControlAsync("-s", serial, "shell", "pm", "grant", "com.phonelink.capture", "android.permission.RECORD_AUDIO"); }
+                catch { audioEnabled = false; SetConnectionStatus("Android не разрешил доступ к звуку через ADB. Видео запустится без звука."); }
+            }
+
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
                 "com.phonelink.capture/.MainActivity",
                 "--ei", "maxSize", maxSize.ToString(),
                 "--ei", "fps", fps.ToString(),
-                "--ei", "bitrate", bitrate.ToString());
+                "--ei", "bitrate", bitrate.ToString(),
+                "--ez", "audio", audioEnabled.ToString().ToLowerInvariant());
 
             _videoWindow = new NativeVideoWindow
             {
@@ -491,6 +506,20 @@ public MainWindow()
                     SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
                     SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
+                    if (audioEnabled)
+                    {
+                        try
+                        {
+                            var audio = new NativeAudioReceiver();
+                            await audio.StartAsync("127.0.0.1", 27184, connectToken);
+                            _audioReceiver = audio;
+                            SetConnectionStatus("Видео и отдельный аудиоканал подключены.");
+                        }
+                        catch (Exception audioError)
+                        {
+                            SetConnectionStatus("Видео работает; звук не подключился: " + audioError.Message);
+                        }
+                    }
                     SaveSettings();
                     return;
                 }
@@ -533,6 +562,9 @@ public MainWindow()
             var connectCts = _nativeConnectCts;
             _nativeConnectCts = null;
             try { connectCts?.Cancel(); } catch { }
+            var audio = _audioReceiver;
+            _audioReceiver = null;
+            if (audio != null) await audio.DisposeAsync();
             var receiver = _nativeReceiver;
             _nativeReceiver = null;
             if (receiver != null)
@@ -618,7 +650,7 @@ public MainWindow()
             MaxSizeBox.Text = s.MaxSize;
             FpsBox.Text = s.Fps;
             BitrateBox.Text = s.Bitrate;
-            AudioCheck.IsChecked = s.Audio;
+            AudioCheck.IsChecked = s.AudioPreferenceVersion >= 1 && s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
             AlwaysOnTopCheck.IsChecked = s.AlwaysOnTop;
             GamepadCheck.IsChecked = s.Gamepad;
@@ -642,7 +674,7 @@ public MainWindow()
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
                 GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark,
-                AlwaysOnTopCheck.IsChecked == true, SaturationSlider.Value);
+                AlwaysOnTopCheck.IsChecked == true, SaturationSlider.Value, 1);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
@@ -663,5 +695,5 @@ public MainWindow()
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
         bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark,
-        bool AlwaysOnTop = false, double Saturation = 100);
+        bool AlwaysOnTop = false, double Saturation = 100, int AudioPreferenceVersion = 0);
 }
