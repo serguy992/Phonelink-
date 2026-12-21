@@ -19,6 +19,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
     private AVPacket* _packet;
     private AVFrame* _frame;
     private SwsContext* _scaler;
+    private readonly byte*[] _sourceData = new byte*[4];
+    private readonly int[] _sourceLines = new int[4];
+    private readonly byte*[] _destinationData = new byte*[4];
+    private readonly int[] _destinationLines = new int[4];
     private bool _disposed;
 
     public event Action<byte[], int, int>? FrameReady;
@@ -116,21 +120,27 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         var transferred = false;
         try
         {
+            for (uint plane = 0; plane < 4; plane++)
+            {
+                _sourceData[plane] = frame->data[plane];
+                _sourceLines[plane] = frame->linesize[plane];
+                _destinationData[plane] = null;
+                _destinationLines[plane] = 0;
+            }
+
             fixed (byte* destination = buffer)
             {
-                var destinationData = new byte_ptr4();
-                var destinationLines = new int4();
-                destinationData[0] = destination;
-                destinationLines[0] = width * 4;
+                _destinationData[0] = destination;
+                _destinationLines[0] = width * 4;
 
                 var rows = ffmpeg.sws_scale(
                     _scaler,
-                    frame->data,
-                    frame->linesize,
+                    _sourceData,
+                    _sourceLines,
                     0,
                     height,
-                    destinationData,
-                    destinationLines);
+                    _destinationData,
+                    _destinationLines);
 
                 if (rows != height)
                     throw new InvalidDataException($"H.264 декодер вернул неполный кадр: {rows}/{height} строк.");
