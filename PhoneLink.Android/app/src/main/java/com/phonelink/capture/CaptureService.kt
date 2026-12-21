@@ -1,18 +1,12 @@
 package com.phonelink.capture
 
-import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -35,9 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Native PhoneLink capture protocol v1.
- * Video TCP stream: PLNK, version, width, height, then H.264 packets.
- * Audio uses a separate local TCP stream on port 27184: PLNA, version,
- * sample rate, channels, bits per sample, then length-prefixed PCM16 packets.
+ * TCP stream: magic "PLNK", version(int), width(int), height(int), then repeated
+ * packets: flags(int), presentationTimeUs(long), payloadLength(int), H.264 bytes.
+ * flags bit 0 = codec configuration (SPS/PPS), bit 1 = key frame.
  */
 class CaptureService : Service() {
     companion object {
@@ -47,16 +41,13 @@ class CaptureService : Service() {
         const val EXTRA_FPS = "fps"
         const val EXTRA_BITRATE = "bitrate"
         private const val PORT = 27183
-        private const val AUDIO_PORT = 27184
         private const val CHANNEL = "phonelink_capture"
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
         private const val MAX_QUEUED_FRAMES = 2
+        // Do not let a slow receiver display video that is already noticeably stale.
         private const val MAX_PACKET_AGE_NS = 100_000_000L
-        private const val AUDIO_RATE = 48000
-        private const val AUDIO_CHANNELS = 2
-        private const val AUDIO_BITS = 16
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
@@ -74,10 +65,6 @@ class CaptureService : Service() {
     @Volatile private var activeClient: Socket? = null
     private var worker: Thread? = null
     private var encoderWorker: Thread? = null
-    @Volatile private var audioServer: ServerSocket? = null
-    @Volatile private var activeAudioClient: Socket? = null
-    @Volatile private var audioRecord: AudioRecord? = null
-    private var audioWorker: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -99,7 +86,7 @@ class CaptureService : Service() {
         try {
             sendStatus("Разрешение получено. Запускаем видеокодер: ${maxSize}px, ${fps} FPS…")
             startCapture(resultCode, data, maxSize, fps, bitrate)
-            sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Видео: ${PORT}, звук: ${AUDIO_PORT}.")
+            sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Ожидаю подключение компьютера на порту 27183.")
         } catch (e: Exception) {
             Log.e(TAG, "Не удалось запустить захват экрана", e)
             sendStatus("ОШИБКА запуска захвата: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}")
@@ -147,15 +134,9 @@ class CaptureService : Service() {
         running.set(true)
         encoderWorker = Thread({ drainEncoder() }, "PhoneLink-EncoderDrain").also { it.start() }
         worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            audioWorker = Thread({ acceptAudioAndStream() }, "PhoneLink-AudioServer").also { it.start() }
-        } else {
-            sendStatus("Видео активно. Для системного звука нужны Android 10+ и разрешение на запись звука.")
-        }
     }
 
+    /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
     private fun drainEncoder() {
         val codec = encoder ?: return
         val info = MediaCodec.BufferInfo()
@@ -299,6 +280,8 @@ class CaptureService : Service() {
                 if (packetQueue.isEmpty()) null else packetQueue.removeFirst()
             } ?: continue
 
+            // If TCP backpressure made this packet stale, discard the queued GOP and
+            // resume from a fresh key frame instead of delivering seconds-old video.
             if (System.nanoTime() - packet.queuedAtNs > MAX_PACKET_AGE_NS) {
                 synchronized(queueLock) {
                     packetQueue.clear()
@@ -307,6 +290,7 @@ class CaptureService : Service() {
                 requestSyncFrame()
                 continue
             }
+
             writePacket(output, packet.flags, packet.pts, packet.bytes)
             output.flush()
         }
@@ -317,85 +301,6 @@ class CaptureService : Service() {
         out.writeLong(pts)
         out.writeInt(bytes.size)
         out.write(bytes)
-    }
-
-    private fun acceptAudioAndStream() {
-        try {
-            val listener = ServerSocket(AUDIO_PORT, 1, InetAddress.getByName("127.0.0.1"))
-            audioServer = listener
-            while (running.get()) {
-                val client = listener.accept()
-                activeAudioClient = client
-                try {
-                    client.tcpNoDelay = true
-                    client.sendBufferSize = 32 * 1024
-                    client.use { streamAudio(it) }
-                } catch (e: Exception) {
-                    if (running.get()) {
-                        Log.e(TAG, "Ошибка передачи звука", e)
-                        sendStatus("Звук: ${e.message ?: e.javaClass.simpleName}")
-                    }
-                } finally {
-                    activeAudioClient = null
-                }
-            }
-        } catch (e: Exception) {
-            if (running.get()) {
-                Log.e(TAG, "Не удалось открыть аудиосервер", e)
-                sendStatus("Не удалось запустить аудиосервер: ${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-    }
-
-    private fun streamAudio(socket: Socket) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val mediaProjection = projection ?: return
-        val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .build()
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(AUDIO_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-            .build()
-        val minBuffer = AudioRecord.getMinBufferSize(
-            AUDIO_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
-        )
-        if (minBuffer <= 0) throw IllegalStateException("Android не поддерживает выбранный аудиоформат: $minBuffer")
-        val recorder = AudioRecord.Builder()
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuffer * 2, 8192))
-            .setAudioPlaybackCaptureConfig(captureConfig)
-            .build()
-        audioRecord = recorder
-        try {
-            recorder.startRecording()
-            val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 8192))
-            output.write(byteArrayOf(0x50, 0x4c, 0x4e, 0x41))
-            output.writeInt(1)
-            output.writeInt(AUDIO_RATE)
-            output.writeInt(AUDIO_CHANNELS)
-            output.writeInt(AUDIO_BITS)
-            output.flush()
-
-            val chunk = ByteArray(3840) // 20 ms at 48 kHz, stereo, PCM16.
-            while (running.get() && !socket.isClosed) {
-                val count = recorder.read(chunk, 0, chunk.size, AudioRecord.READ_BLOCKING)
-                if (count > 0) {
-                    output.writeInt(count)
-                    output.write(chunk, 0, count)
-                    output.flush()
-                } else if (count < 0) {
-                    throw IllegalStateException("AudioRecord.read вернул код $count")
-                }
-            }
-        } finally {
-            try { recorder.stop() } catch (_: Exception) { }
-            try { recorder.release() } catch (_: Exception) { }
-            if (audioRecord === recorder) audioRecord = null
-        }
     }
 
     private fun sendStatus(message: String) {
@@ -416,23 +321,17 @@ class CaptureService : Service() {
         synchronized(queueLock) { queueLock.notifyAll() }
         try { activeClient?.close() } catch (_: Exception) { }
         try { server?.close() } catch (_: Exception) { }
-        try { activeAudioClient?.close() } catch (_: Exception) { }
-        try { audioServer?.close() } catch (_: Exception) { }
-        try { audioRecord?.stop() } catch (_: Exception) { }
         try { encoderWorker?.interrupt(); encoderWorker?.join(1000) } catch (_: Exception) { }
         try { worker?.interrupt(); worker?.join(1000) } catch (_: Exception) { }
-        try { audioWorker?.interrupt(); audioWorker?.join(1000) } catch (_: Exception) { }
         try { display?.release() } catch (_: Exception) { }
         try { projectionCallback?.let { projection?.unregisterCallback(it) } } catch (_: Exception) { }
         try { projection?.stop() } catch (_: Exception) { }
         try { encoder?.stop(); encoder?.release() } catch (_: Exception) { }
         encoderWorker = null
         worker = null
-        audioWorker = null
         display = null
         projection = null
         encoder = null
-        audioRecord = null
     }
 
     private fun createNotificationChannel() {
