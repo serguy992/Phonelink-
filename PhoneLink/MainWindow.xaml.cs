@@ -457,11 +457,18 @@ public MainWindow()
                 ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
                 : 4_000_000;
 
+            if (audioEnabled)
+            {
+                try { await RunAdbControlAsync("-s", serial, "shell", "pm", "grant", "com.phonelink.capture", "android.permission.RECORD_AUDIO"); }
+                catch { audioEnabled = false; SetConnectionStatus("Android не разрешил доступ к звуку через ADB. Видео запустится без звука."); }
+            }
+
             await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
                 "com.phonelink.capture/.MainActivity",
                 "--ei", "maxSize", maxSize.ToString(),
                 "--ei", "fps", fps.ToString(),
-                "--ei", "bitrate", bitrate.ToString());
+                "--ei", "bitrate", bitrate.ToString(),
+                "--ez", "audio", audioEnabled.ToString().ToLowerInvariant());
 
             _videoWindow = new NativeVideoWindow
             {
