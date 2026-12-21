@@ -50,7 +50,6 @@ public MainWindow()
     }
 
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
-    private string FfmpegPath => Path.Combine(_baseDir, "ffmpeg.exe");
     private string CaptureApkPath => Path.Combine(_baseDir, "PhoneLink.Capture.apk");
 
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
@@ -414,12 +413,6 @@ public MainWindow()
             SetConnectionStatus( "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.");
             return;
         }
-        if (!File.Exists(FfmpegPath))
-        {
-            SetConnectionStatus( "Не найден встроенный H.264-декодер ffmpeg.exe. Переустановите Phone Link.");
-            return;
-        }
-
         try
         {
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
@@ -470,12 +463,16 @@ public MainWindow()
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
-            var receiver = new NativeVideoReceiver(FfmpegPath);
+            var receiver = new NativeVideoReceiver();
             _nativeReceiver = receiver;
             _nativeConnectCts = new CancellationTokenSource();
             var connectToken = _nativeConnectCts.Token;
             receiver.FrameReady += (frame, width, height) =>
-                _videoWindow?.PresentFrame(frame, width, height);
+            {
+                var target = _videoWindow;
+                if (target != null) target.PresentFrame(frame, width, height);
+                else System.Buffers.ArrayPool<byte>.Shared.Return(frame);
+            };
             receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => SetConnectionStatus( message));
 
             SetConnectionStatus( "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.");
