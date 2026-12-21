@@ -15,7 +15,7 @@ namespace PhoneLink.Video;
 /// </summary>
 public sealed class VideoOutputWindow : Window
 {
-    private readonly Image _image;
+    private readonly System.Windows.Controls.Image _image;
     private readonly object _frameLock = new();
     private WriteableBitmap? _bitmap;
     private byte[]? _pendingFrame;
@@ -35,7 +35,7 @@ public sealed class VideoOutputWindow : Window
         MinHeight = 320;
         Background = Brushes.Black;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        _image = new Image { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
+        _image = new System.Windows.Controls.Image { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
         Content = _image;
         Closed += (_, _) => Dispose();
     }
