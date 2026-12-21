@@ -170,7 +170,7 @@ class CaptureService : Service() {
         }
         running.set(true)
         encoderWorker = Thread({ drainEncoder(initialEncoder) }, "PhoneLink-EncoderDrain").also { it.start() }
-        worker = Thread({ acceptAndStream(width, height) }, "PhoneLink-TcpServer").also { it.start() }
+        worker = Thread({ acceptAndStream() }, "PhoneLink-TcpServer").also { it.start() }
         registerDisplayRotationListener()
     }
 
@@ -202,7 +202,7 @@ class CaptureService : Service() {
 
         synchronized(encoderLock) {
             if (!running.get() || (width == captureWidth && height == captureHeight)) return
-            sendStatus("Поворот экрана: перестраиваю видеокодер \${width}×\${height}…")
+            sendStatus("Поворот экрана: перестраиваю видеокодер ${width}×${height}…")
             val oldWorker = encoderWorker
             oldWorker?.interrupt()
             try { oldWorker?.join(700) } catch (_: InterruptedException) {
@@ -232,10 +232,10 @@ class CaptureService : Service() {
                 }
                 encoderWorker = Thread({ drainEncoder(nextEncoder) }, "PhoneLink-EncoderDrain").also { it.start() }
                 requestSyncFrame(nextEncoder)
-                sendStatus("Видеокодер перестроен: \${width}×\${height}.")
+                sendStatus("Видеокодер перестроен: ${width}×${height}.")
             } catch (e: Exception) {
                 Log.e(TAG, "Не удалось перестроить видеокодер после поворота", e)
-                sendStatus("Ошибка смены ориентации видео: \${e.message ?: e.javaClass.simpleName}")
+                sendStatus("Ошибка смены ориентации видео: ${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -330,7 +330,7 @@ class CaptureService : Service() {
         return ByteArray(size).also { duplicate.get(it) }
     }
 
-    private fun acceptAndStream(width: Int, height: Int) {
+    private fun acceptAndStream() {
         try {
             val listener = ServerSocket(PORT, 1, InetAddress.getByName("127.0.0.1"))
             server = listener
@@ -340,7 +340,7 @@ class CaptureService : Service() {
                 try {
                     client.tcpNoDelay = true
                     client.sendBufferSize = 16 * 1024
-                    client.use { streamTo(it, width, height) }
+                    client.use { streamTo(it, captureWidth, captureHeight) }
                 } catch (e: Exception) {
                     if (running.get()) {
                         Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
