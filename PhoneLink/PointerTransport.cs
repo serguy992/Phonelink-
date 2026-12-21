@@ -51,6 +51,9 @@ internal sealed class PointerTransport : IAsyncDisposable
         try
         {
             process.Start();
+            // Drain both redirected streams. Commands below suppress their output,
+            // so the input loop never waits for a per-event acknowledgement.
+            _ = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
             while (true)
             {
@@ -62,12 +65,12 @@ internal sealed class PointerTransport : IAsyncDisposable
                     item = queue.First.Value;
                     queue.RemoveFirst();
                 }
-                // Wait for acknowledgement before sending the next command. This
-                // bounds backlog even on slow devices and preserves down/up order.
-                await process.StandardInput.WriteLineAsync($"input motionevent {item.action} {item.x} {item.y} >/dev/null 2>&1; echo PLINK_ACK_$?");
+                // ADB shell processes stdin commands in order. Do not round-trip
+                // an acknowledgement for every MOVE: that adds one device/USB
+                // scheduling delay per pointer event and makes dragging sluggish.
+                await process.StandardInput.WriteLineAsync(
+                    $"input motionevent {item.action} {item.x} {item.y} >/dev/null 2>&1");
                 await process.StandardInput.FlushAsync();
-                string? ack = await process.StandardOutput.ReadLineAsync(stop.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), stop.Token);
-                if (ack != "PLINK_ACK_0") throw new IOException("Android не принял input motionevent: " + (ack ?? "нет ответа"));
                 down = item.action != "UP";
                 lastX = item.x; lastY = item.y;
             }
