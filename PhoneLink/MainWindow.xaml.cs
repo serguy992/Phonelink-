@@ -506,6 +506,20 @@ public MainWindow()
                     SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
                     await receiver.StartAsync("127.0.0.1", 27183, connectToken);
                     SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
+                    if (audioEnabled)
+                    {
+                        try
+                        {
+                            var audio = new NativeAudioReceiver();
+                            await audio.StartAsync("127.0.0.1", 27184, connectToken);
+                            _audioReceiver = audio;
+                            SetConnectionStatus("Видео и отдельный аудиоканал подключены.");
+                        }
+                        catch (Exception audioError)
+                        {
+                            SetConnectionStatus("Видео работает; звук не подключился: " + audioError.Message);
+                        }
+                    }
                     SaveSettings();
                     return;
                 }
