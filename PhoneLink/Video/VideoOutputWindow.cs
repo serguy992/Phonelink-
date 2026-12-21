@@ -1,7 +1,7 @@
 using System;
 using System.Buffers;
 using System.Windows;
-using System.Windows.Controls;
+using WpfImage = System.Windows.Controls.Image;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
