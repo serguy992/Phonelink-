@@ -20,7 +20,7 @@ public partial class NativeVideoWindow : Window
     private readonly D3D11VideoRenderer _d3dRenderer = new();
     private readonly WinFormsPanel _d3dPanel = new() { Dock = WinFormsDockStyle.Fill, BackColor = System.Drawing.Color.Black };
     private volatile bool _d3dReady;
-    private System.Windows.Point? _d3dGestureStart;
+    private WpfPoint? _d3dGestureStart;
     private int _lastFrameWidth;
     private int _lastFrameHeight;
     private byte[]? _pendingFrame;
@@ -176,21 +176,21 @@ public partial class NativeVideoWindow : Window
     private void D3DPanel_MouseDown(object? sender, WinFormsMouseEventArgs e)
     {
         if (e.Button == WinFormsMouseButtons.Left)
-            _d3dGestureStart = new System.Windows.Point(e.X, e.Y);
+            _d3dGestureStart = new WpfPoint(e.X, e.Y);
     }
 
     private void D3DPanel_MouseUp(object? sender, WinFormsMouseEventArgs e)
     {
-        if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart is not System.Windows.Point start) return;
+        if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart is not WpfPoint start) return;
         _d3dGestureStart = null;
-        var end = new System.Windows.Point(e.X, e.Y);
+        var end = new WpfPoint(e.X, e.Y);
         if (!TryMapD3DPoint(start, out var x1, out var y1) ||
             !TryMapD3DPoint(end, out var x2, out var y2)) return;
         var distance = Math.Abs(x2 - x1) + Math.Abs(y2 - y1);
         ScreenGesture?.Invoke(x1, y1, x2, y2, distance < 12 ? 0 : 250);
     }
 
-    private bool TryMapD3DPoint(System.Windows.Point point, out int x, out int y)
+    private bool TryMapD3DPoint(WpfPoint point, out int x, out int y)
     {
         x = y = 0;
         var width = _lastFrameWidth;
