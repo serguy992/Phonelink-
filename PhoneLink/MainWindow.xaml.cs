@@ -562,6 +562,9 @@ public MainWindow()
             var connectCts = _nativeConnectCts;
             _nativeConnectCts = null;
             try { connectCts?.Cancel(); } catch { }
+            var audio = _audioReceiver;
+            _audioReceiver = null;
+            if (audio != null) await audio.DisposeAsync();
             var receiver = _nativeReceiver;
             _nativeReceiver = null;
             if (receiver != null)
