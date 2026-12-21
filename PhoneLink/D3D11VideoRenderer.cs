@@ -78,7 +78,7 @@ public sealed class D3D11VideoRenderer : IDisposable
                 null,
                 DriverType.Hardware,
                 DeviceCreationFlags.BgraSupport,
-                [FeatureLevel.Level_11_0, FeatureLevel.Level_10_0],
+                [FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
                 out _device!,
                 out _context!).CheckError();
 
@@ -97,8 +97,8 @@ public sealed class D3D11VideoRenderer : IDisposable
             _swapChain = factory.CreateSwapChainForHwnd(_device, hwnd, description);
             factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAltEnter);
 
-            var vs = Compiler.Compile(ShaderSource, "VS", "PhoneLinkVideo.hlsl", "vs_5_0");
-            var ps = Compiler.Compile(ShaderSource, "PS", "PhoneLinkVideo.hlsl", "ps_5_0");
+            var vs = Compiler.Compile(ShaderSource, "VS", "PhoneLinkVideo.hlsl", "vs_4_0");
+            var ps = Compiler.Compile(ShaderSource, "PS", "PhoneLinkVideo.hlsl", "ps_4_0");
             _vertexShader = _device.CreateVertexShader(vs.Span);
             _pixelShader = _device.CreatePixelShader(ps.Span);
             _colorControls = _device.CreateBuffer(new BufferDescription(
