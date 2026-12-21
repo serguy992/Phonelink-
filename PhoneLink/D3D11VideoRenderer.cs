@@ -110,7 +110,7 @@ public sealed class D3D11VideoRenderer : IDisposable
                 AddressU = TextureAddressMode.Clamp,
                 AddressV = TextureAddressMode.Clamp,
                 AddressW = TextureAddressMode.Clamp,
-                ComparisonFunction = ComparisonFunction.Never,
+                ComparisonFunc = ComparisonFunction.Never,
                 MinLOD = 0,
                 MaxLOD = float.MaxValue
             });
@@ -156,7 +156,7 @@ public sealed class D3D11VideoRenderer : IDisposable
             EnsureFrameTexture(width, height);
 
             fixed (byte* pixels = bgra)
-                _context.UpdateSubresource(_frameTexture!, 0, null, (IntPtr)pixels, width * 4, 0);
+                _context.UpdateSubresource(_frameTexture!, 0, null, (IntPtr)pixels, (uint)(width * 4), 0u);
 
             var saturation = new ColorControls { Value = _saturation };
             _context.UpdateSubresource(in saturation, _colorControls!, 0, 0, 0, null);
@@ -173,7 +173,7 @@ public sealed class D3D11VideoRenderer : IDisposable
             _context.PSSetShaderResources(0, [_frameView!]);
             _context.PSSetSamplers(0, [_sampler!]);
             _context.Draw(3, 0);
-            _context.PSSetShaderResources(0, [null!]);
+            _context.PSUnsetShaderResource(0);
             _swapChain.Present(0, PresentFlags.None);
         }
     }
