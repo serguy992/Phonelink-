@@ -650,7 +650,7 @@ public MainWindow()
             MaxSizeBox.Text = s.MaxSize;
             FpsBox.Text = s.Fps;
             BitrateBox.Text = s.Bitrate;
-            AudioCheck.IsChecked = s.Audio;
+            AudioCheck.IsChecked = s.AudioPreferenceVersion >= 1 && s.Audio;
             ScreenOffCheck.IsChecked = s.ScreenOff;
             AlwaysOnTopCheck.IsChecked = s.AlwaysOnTop;
             GamepadCheck.IsChecked = s.Gamepad;
@@ -674,7 +674,7 @@ public MainWindow()
             var s = new Settings(ProfileBox.SelectedIndex, MaxSizeBox.Text, FpsBox.Text,
                 BitrateBox.Text, AudioCheck.IsChecked == true, ScreenOffCheck.IsChecked == true,
                 GamepadCheck.IsChecked == true, GameModeCheck.IsChecked == true, ScaleSlider.Value, _dark,
-                AlwaysOnTopCheck.IsChecked == true, SaturationSlider.Value);
+                AlwaysOnTopCheck.IsChecked == true, SaturationSlider.Value, 1);
             File.WriteAllText(_settingsPath, JsonSerializer.Serialize(s));
         }
         catch { }
@@ -695,5 +695,5 @@ public MainWindow()
 
     private sealed record Settings(int Profile, string MaxSize, string Fps, string Bitrate,
         bool Audio, bool ScreenOff, bool Gamepad, bool GameMode, double Scale, bool Dark,
-        bool AlwaysOnTop = false, double Saturation = 100);
+        bool AlwaysOnTop = false, double Saturation = 100, int AudioPreferenceVersion = 0);
 }
