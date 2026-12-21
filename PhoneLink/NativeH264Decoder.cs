@@ -178,9 +178,24 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             if (_disposed) return;
             _disposed = true;
             if (_scaler != null) ffmpeg.sws_freeContext(_scaler);
-            if (_frame != null) ffmpeg.av_frame_free(&_frame);
-            if (_packet != null) ffmpeg.av_packet_free(&_packet);
-            if (_codecContext != null) ffmpeg.avcodec_free_context(&_codecContext);
+            if (_frame != null)
+            {
+                var frame = _frame;
+                ffmpeg.av_frame_free(&frame);
+                _frame = null;
+            }
+            if (_packet != null)
+            {
+                var packet = _packet;
+                ffmpeg.av_packet_free(&packet);
+                _packet = null;
+            }
+            if (_codecContext != null)
+            {
+                var codecContext = _codecContext;
+                ffmpeg.avcodec_free_context(&codecContext);
+                _codecContext = null;
+            }
             _scaler = null;
             _frame = null;
             _packet = null;
