@@ -17,6 +17,7 @@ public partial class MainWindow : Window
         "PhoneLink", "settings.json");
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
+    private PointerTransport? _pointer;
     private CancellationTokenSource? _nativeConnectCts;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
@@ -459,7 +460,10 @@ public MainWindow()
                 Topmost = AlwaysOnTopCheck.IsChecked == true,
                 SaturationPercent = (int)Math.Round(SaturationSlider.Value)
             };
-            _videoWindow.ScreenGesture += (x1, y1, x2, y2, duration) => _ = SendScreenGestureAsync(serial, x1, y1, x2, y2, duration);
+            _pointer = new PointerTransport(AdbPath, serial, message =>
+                Dispatcher.BeginInvoke(new Action(() => SetConnectionStatus(message))));
+            var pointer = _pointer;
+            _videoWindow.ScreenPointer += pointer.Send;
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
@@ -514,26 +518,6 @@ public MainWindow()
     }
 
     // Serialize input commands so rapid gestures cannot overtake each other.
-    private readonly SemaphoreSlim _screenInputLock = new(1, 1);
-
-    private async Task SendScreenGestureAsync(string serial, int x1, int y1, int x2, int y2, int duration)
-    {
-        await _screenInputLock.WaitAsync();
-        try
-        {
-            if (duration == 0)
-                await RunAdbControlAsync("-s", serial, "shell", "input", "tap", x1.ToString(), y1.ToString());
-            else
-                await RunAdbControlAsync("-s", serial, "shell", "input", "swipe",
-                    x1.ToString(), y1.ToString(), x2.ToString(), y2.ToString(), duration.ToString());
-        }
-        catch (Exception ex)
-        {
-            Dispatcher.BeginInvoke(() => SetConnectionStatus("Не удалось передать касание на телефон: " + ex.Message));
-        }
-        finally { _screenInputLock.Release(); }
-    }
-
     private async void Stop_Click(object sender, RoutedEventArgs e)
     {
         DeviceStatus.Text = "Останавливаем трансляцию…";
@@ -558,6 +542,9 @@ public MainWindow()
             }
             connectCts?.Dispose();
 
+            var pointer = _pointer;
+            _pointer = null;
+            if (pointer != null) await pointer.DisposeAsync();
             var window = _videoWindow;
             _videoWindow = null;
             if (window != null && window.IsVisible)
