@@ -7,8 +7,6 @@ dependencies {
     implementation("io.github.jaredmdobson:concentus:1.0.2")
 }
 
-//
-}
 
 android {
     namespace = "com.phonelink.capture"
