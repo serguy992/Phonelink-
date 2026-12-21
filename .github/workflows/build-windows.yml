@@ -3,7 +3,7 @@ name: Build PhoneLink native Windows app and diagnostics
 on:
   workflow_dispatch:
   push:
-    branches: [ main, feature/native-android-video ]
+    branches: [ main, feature/native-android-video, feature/d3d11-video-output ]
     paths:
       - 'PhoneLink/**'
       - 'PhoneLink.Android/**'
@@ -83,8 +83,8 @@ jobs:
             Copy-Item "platform-tools-unpacked/platform-tools/$dll" 'publish/platform-tools/' -ErrorAction Stop
           }
           $release = Invoke-RestMethod -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest'
-          $asset = $release.assets | Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-lgpl.zip' } | Select-Object -First 1
-          if (-not $asset) { throw 'Could not find the FFmpeg Windows x64 build.' }
+          $asset = $release.assets | Where-Object { $_.name -match '^ffmpeg-.*-win64-lgpl\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw ('Could not find the FFmpeg Windows x64 LGPL static build. Available assets: ' + (($release.assets | ForEach-Object name) -join ', ')) }
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-unpacked
           $ffmpeg = Get-ChildItem 'ffmpeg-unpacked' -Filter ffmpeg.exe -Recurse | Select-Object -First 1
