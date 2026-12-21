@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private NativeVideoReceiver? _nativeReceiver;
     private NativeVideoWindow? _videoWindow;
     private PointerTransport? _pointer;
+    private NativeAudioReceiver? _audioReceiver;
     private CancellationTokenSource? _nativeConnectCts;
     private readonly DispatcherTimer _deviceTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _stopLock = new(1, 1);
@@ -418,7 +419,14 @@ public MainWindow()
         {
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
+            try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27184"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
+            var audioEnabled = AudioCheck.IsChecked == true;
+            if (audioEnabled)
+            {
+                try { await RunAdbControlAsync("-s", serial, "forward", "tcp:27184", "tcp:27184"); }
+                catch { audioEnabled = false; SetConnectionStatus("Аудиоканал не подготовлен. Видео запустится без звука."); }
+            }
             string install;
             try
             {
