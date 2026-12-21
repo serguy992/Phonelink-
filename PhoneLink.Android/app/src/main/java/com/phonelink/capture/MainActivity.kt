@@ -84,6 +84,7 @@ class MainActivity : Activity() {
             putExtra(CaptureService.EXTRA_MAX_SIZE, captureMaxSize)
             putExtra(CaptureService.EXTRA_FPS, captureFps)
             putExtra(CaptureService.EXTRA_BITRATE, captureBitrate)
+            putExtra(CaptureService.EXTRA_AUDIO, intent?.getBooleanExtra("audio", false) ?: false)
         }
         try {
             startForegroundService(service)
