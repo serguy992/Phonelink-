@@ -17,7 +17,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private int _height;
     private readonly object _decodeQueueLock = new();
     private readonly Queue<EncodedPacket> _decodeQueue = new();
-    private readonly SemaphoreSlim _decodeSignal = new(0);
+    private readonly SemaphoreSlim _decodeSignal = new(0, 1);
     private Task? _decodeTask;
     private byte[]? _codecConfig;
     private bool _awaitingKeyFrame = true;
@@ -148,8 +148,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     ClearDecodeQueue();
                     _awaitingKeyFrame = true;
                 }
+                var wasEmpty = _decodeQueue.Count == 0;
                 _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
-                _decodeSignal.Release();
+                if (wasEmpty) SignalDecoder();
                 return;
             }
 
@@ -173,15 +174,23 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 {
                     var configBuffer = ArrayPool<byte>.Shared.Rent(config.Length);
                     Buffer.BlockCopy(config, 0, configBuffer, 0, config.Length);
+                    var wasEmpty = _decodeQueue.Count == 0;
                     _decodeQueue.Enqueue(new EncodedPacket(CodecConfigFlag, 0, configBuffer, config.Length));
-                    _decodeSignal.Release();
+                    if (wasEmpty) SignalDecoder();
                 }
                 _awaitingKeyFrame = false;
             }
 
+            var queueWasEmpty = _decodeQueue.Count == 0;
             _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
-            _decodeSignal.Release();
+            if (queueWasEmpty) SignalDecoder();
         }
+    }
+
+    private void SignalDecoder()
+    {
+        try { _decodeSignal.Release(); }
+        catch (SemaphoreFullException) { /* A wake-up is already pending. */ }
     }
 
     private async Task DecodeQueuedPacketsAsync(NativeH264Decoder decoder, CancellationToken token)
@@ -191,15 +200,18 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             while (!token.IsCancellationRequested)
             {
                 await _decodeSignal.WaitAsync(token);
-                EncodedPacket? packet = null;
-                lock (_decodeQueueLock)
+                while (!token.IsCancellationRequested)
                 {
-                    if (_decodeQueue.Count > 0)
-                        packet = _decodeQueue.Dequeue();
+                    EncodedPacket? packet = null;
+                    lock (_decodeQueueLock)
+                    {
+                        if (_decodeQueue.Count > 0)
+                            packet = _decodeQueue.Dequeue();
+                    }
+                    if (packet == null) break;
+                    try { decoder.DecodePacket(packet.Buffer, packet.Length, packet.Pts); }
+                    finally { ArrayPool<byte>.Shared.Return(packet.Buffer); }
                 }
-                if (packet == null) continue;
-                try { decoder.DecodePacket(packet.Buffer, packet.Length, packet.Pts); }
-                finally { ArrayPool<byte>.Shared.Return(packet.Buffer); }
             }
         }
         catch (OperationCanceledException) { }
