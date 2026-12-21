@@ -88,13 +88,16 @@ jobs:
           if (-not $asset) { throw ('Could not find the FFmpeg 8.1 Windows x64 LGPL shared build. Available assets: ' + (($release.assets | ForEach-Object name) -join ', ')) }
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $asset.browser_download_url -OutFile ffmpeg-shared.zip
           Expand-Archive ffmpeg-shared.zip -DestinationPath ffmpeg-unpacked
+      - name: Publish PhoneLink
+        run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+      - name: Bundle FFmpeg native libraries
+        shell: pwsh
+        run: |
           $ffmpegDlls = Get-ChildItem 'ffmpeg-unpacked' -Filter '*.dll' -Recurse
           if (-not $ffmpegDlls) { throw 'FFmpeg shared DLLs were not found in the downloaded archive.' }
           Copy-Item $ffmpegDlls.FullName 'publish/'
           $ffmpegLicense = Get-ChildItem 'ffmpeg-unpacked' -Filter 'LICENSE*' -Recurse | Select-Object -First 1
           if ($ffmpegLicense) { Copy-Item $ffmpegLicense.FullName 'publish/FFmpeg-LICENSE.txt' }
-      - name: Publish PhoneLink
-        run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
       - name: Build installer
