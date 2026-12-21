@@ -49,9 +49,9 @@ class CaptureService : Service() {
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
-        private const val MAX_QUEUED_FRAMES = 2
+        private const val MAX_QUEUED_FRAMES = 8
         // Do not let a slow receiver display video that is already noticeably stale.
-        private const val MAX_PACKET_AGE_NS = 60_000_000L
+        private const val MAX_PACKET_AGE_NS = 250_000_000L
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
