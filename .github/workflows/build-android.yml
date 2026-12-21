@@ -3,7 +3,7 @@ name: Build PhoneLink Android capture companion
 on:
   workflow_dispatch:
   push:
-    branches: [ feature/native-android-video ]
+    branches: [ feature/native-android-video, feature/optional-low-latency-audio ]
     paths:
       - 'PhoneLink.Android/**'
       - '.github/workflows/build-android.yml'
