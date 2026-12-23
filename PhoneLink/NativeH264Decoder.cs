@@ -53,7 +53,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         if (_codecContext == null)
             throw new InvalidOperationException("Не удалось выделить контекст H.264 декодера.");
 
-        _codecContext->thread_count = 1;
+        // Use the laptop's available CPU cores for H.264 slice decoding.
+        // Keep this bounded: on low-end dual-core systems more decoder threads
+        // increase contention and can make presentation less stable.
+        _codecContext->thread_count = Math.Clamp(Environment.ProcessorCount, 1, 2);
         _codecContext->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
         Check(ffmpeg.avcodec_open2(_codecContext, codec, null), "Не удалось открыть H.264 декодер.");
 
