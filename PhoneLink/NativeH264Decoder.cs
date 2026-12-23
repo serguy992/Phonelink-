@@ -126,8 +126,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                 config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_DXVA2)
                 continue;
 
+            AVBufferRef* device = null;
             var result = ffmpeg.av_hwdevice_ctx_create(
-                &_hardwareDeviceContext, AVHWDeviceType.AV_HWDEVICE_TYPE_DXVA2, null, null, 0);
+                &device, AVHWDeviceType.AV_HWDEVICE_TYPE_DXVA2, null, null, 0);
+            _hardwareDeviceContext = device;
             if (result < 0 || _hardwareDeviceContext == null)
             {
                 ReleaseHardwareDevice();
