@@ -115,7 +115,7 @@
                 </Border>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Content="Сохранить диагностику ZIP" Padding="14,10" Margin="0,0,10,0" Click="SaveDiagnostics_Click"/>
+                    <Button Content="Сохранить диагностику TXT" Padding="14,10" Margin="0,0,10,0" Click="SaveDiagnostics_Click"/>
                     <Button Content="Остановить" Padding="18,10" Margin="0,0,10,0" Click="Stop_Click"/>
                     <Button Content="Подключить и показать экран" Padding="18,10" Background="#2864D8" Foreground="White" BorderBrush="#2864D8" FontWeight="SemiBold" Click="Connect_Click"/>
                 </StackPanel>
