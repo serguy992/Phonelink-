@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using FFmpeg.AutoGen.Abstractions;
 using FFmpeg.AutoGen.Bindings.DynamicallyLoaded;
 
@@ -12,7 +13,6 @@ public sealed unsafe class NativeH264Decoder : IDisposable
     private static readonly object LoaderGate = new();
     private static bool _bindingsInitialized;
     private static AVPixelFormat _requestedHardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
-    private static readonly AVCodecContext_get_format_func HardwareFormatSelector = SelectHardwareFormat;
 
     private readonly object _gate = new();
     private AVCodecContext* _codecContext;
@@ -122,7 +122,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         {
             var config = ffmpeg.avcodec_get_hw_config(codec, index);
             if (config == null) break;
-            if ((config->methods & ffmpeg.AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) == 0 ||
+            if ((config->methods & (AVCodecHWConfigMethod)1) == 0 ||
                 config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA)
                 continue;
 
@@ -146,13 +146,14 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             _codecContext->hw_device_ctx = deviceReference;
             _hardwarePixelFormat = config->pix_fmt;
             _requestedHardwarePixelFormat = _hardwarePixelFormat;
-            _codecContext->get_format = HardwareFormatSelector;
+            _codecContext->get_format = &SelectHardwareFormat;
             _hardwareDecodeEnabled = true;
             return true;
         }
         return false;
     }
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static AVPixelFormat SelectHardwareFormat(AVCodecContext* context, AVPixelFormat* formats)
     {
         for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
