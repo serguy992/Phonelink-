@@ -571,7 +571,6 @@ public MainWindow()
             ? downloads
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     }
-    }
 
     // Serialize input commands so rapid gestures cannot overtake each other.
     private async void Stop_Click(object sender, RoutedEventArgs e)
