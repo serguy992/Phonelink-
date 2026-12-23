@@ -548,15 +548,15 @@ public MainWindow()
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
             Title = "Сохранить диагностику PhoneLink",
-            Filter = "ZIP-архив диагностики (*.zip)|*.zip",
-            FileName = $"PhoneLink-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
-            DefaultExt = ".zip",
+            Filter = "Текстовый файл диагностики (*.txt)|*.txt",
+            FileName = $"PhoneLink-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+            DefaultExt = ".txt",
             AddExtension = true
         };
         if (dialog.ShowDialog(this) != true) return;
         var exported = DiagnosticLog.Export(dialog.FileName);
         if (exported != null)
-            MessageBox.Show(this, "Диагностика сохранена. Отправьте этот ZIP-файл в чат.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Диагностика сохранена в одном TXT-файле. Отправьте его в чат.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
         else
             MessageBox.Show(this, "Не удалось сохранить архив. Проверьте доступ к выбранной папке.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Error);
     }
