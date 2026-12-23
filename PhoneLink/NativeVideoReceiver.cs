@@ -19,7 +19,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private readonly Queue<EncodedPacket> _decodeQueue = new();
     private readonly SemaphoreSlim _decodeSignal = new(0, 1);
     private Task? _decodeTask;
-    private byte[]? _codecConfig;
+    // MediaCodec exposes AVC codec configuration as separate CSD buffers (normally SPS and PPS).
+    // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
+    private readonly List<byte[]> _codecConfigParts = new();
     private bool _awaitingKeyFrame = true;
     private const int MaxQueuedPackets = 12;
     private long _queueResets, _discardedPackets;
@@ -65,7 +67,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             lock (_decodeQueueLock)
             {
                 ClearDecodeQueue();
-                _codecConfig = null;
+                _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
             }
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
@@ -142,18 +144,19 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         {
             if ((flags & CodecConfigFlag) != 0)
             {
-                _codecConfig = new byte[length];
-                Buffer.BlockCopy(payload, 0, _codecConfig, 0, length);
-                if (_decodeQueue.Count >= MaxQueuedPackets)
+                // CSD-0 and CSD-1 arrive as separate PLNK packets. Cache both, but do
+                // not feed isolated SPS/PPS NAL units to avcodec_send_packet.
+                var duplicate = _codecConfigParts.Any(part =>
+                    part.Length == length && part.AsSpan().SequenceEqual(payload.AsSpan(0, length)));
+                if (!duplicate)
                 {
-                    _queueResets++;
-                    _discardedPackets += _decodeQueue.Count;
-                    ClearDecodeQueue();
-                    _awaitingKeyFrame = true;
+                    if (_codecConfigParts.Count >= 8)
+                        _codecConfigParts.Clear(); // Defensive bound for malformed/repeated config packets.
+                    var copy = new byte[length];
+                    Buffer.BlockCopy(payload, 0, copy, 0, length);
+                    _codecConfigParts.Add(copy);
                 }
-                var wasEmpty = _decodeQueue.Count == 0;
-                _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
-                if (wasEmpty) SignalDecoder();
+                ArrayPool<byte>.Shared.Return(payload);
                 return;
             }
 
@@ -166,6 +169,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _awaitingKeyFrame = true;
             }
 
+            var queueWasEmpty = _decodeQueue.Count == 0;
             if (_awaitingKeyFrame)
             {
                 if (!isKeyFrame)
@@ -175,19 +179,23 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     return;
                 }
 
-                // Re-send the most recent SPS/PPS immediately before the recovery IDR.
-                if (_codecConfig is { Length: > 0 } config)
+                // Recover only at an IDR, with the complete cached SPS+PPS sequence
+                // placed in one Annex-B packet immediately before that IDR.
+                if (_codecConfigParts.Count > 0)
                 {
-                    var configBuffer = ArrayPool<byte>.Shared.Rent(config.Length);
-                    Buffer.BlockCopy(config, 0, configBuffer, 0, config.Length);
-                    var wasEmpty = _decodeQueue.Count == 0;
-                    _decodeQueue.Enqueue(new EncodedPacket(CodecConfigFlag, 0, configBuffer, config.Length));
-                    if (wasEmpty) SignalDecoder();
+                    var configLength = _codecConfigParts.Sum(part => part.Length);
+                    var configBuffer = ArrayPool<byte>.Shared.Rent(configLength);
+                    var offset = 0;
+                    foreach (var part in _codecConfigParts)
+                    {
+                        Buffer.BlockCopy(part, 0, configBuffer, offset, part.Length);
+                        offset += part.Length;
+                    }
+                    _decodeQueue.Enqueue(new EncodedPacket(CodecConfigFlag, 0, configBuffer, configLength));
                 }
                 _awaitingKeyFrame = false;
             }
 
-            var queueWasEmpty = _decodeQueue.Count == 0;
             _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
             if (queueWasEmpty) SignalDecoder();
         }
