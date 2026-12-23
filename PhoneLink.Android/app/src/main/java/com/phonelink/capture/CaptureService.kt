@@ -22,6 +22,7 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
 import android.util.Log
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.ServerSocket
@@ -380,6 +381,32 @@ class CaptureService : Service() {
         initialConfig.forEach { writePacket(output, 1, 0L, it) }
         requestSyncFrame()
         output.flush()
+
+        // The PC receiver can request an immediate IDR over the reverse TCP direction.
+        // This avoids waiting up to the configured one-second GOP interval after a
+        // receiver-side queue reset.
+        val controlThread = Thread({
+            try {
+                val input = BufferedInputStream(socket.getInputStream())
+                val command = ByteArray(4)
+                while (running.get() && !socket.isClosed) {
+                    var offset = 0
+                    while (offset < command.size) {
+                        val count = input.read(command, offset, command.size - offset)
+                        if (count < 0) return@Thread
+                        offset += count
+                    }
+                    if (command[0] == 0x50.toByte() && command[1] == 0x4c.toByte() &&
+                        command[2] == 0x4e.toByte() && command[3] == 0x52.toByte()) {
+                        Log.i(TAG, "Получен запрос ключевого кадра от ПК")
+                        requestSyncFrame()
+                    }
+                }
+            } catch (e: Exception) {
+                if (running.get() && !socket.isClosed)
+                    Log.w(TAG, "Канал команд видеоприёмника закрыт", e)
+            }
+        }, "PhoneLink-VideoControl").apply { isDaemon = true; start() }
 
         while (running.get() && !socket.isClosed) {
             var packet: VideoPacket? = null
