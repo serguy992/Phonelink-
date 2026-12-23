@@ -32,6 +32,7 @@ public static class DiagnosticLog
             _sessionDirectory = Path.Combine(root, DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
             Directory.CreateDirectory(_sessionDirectory);
             _logPath = Path.Combine(_sessionDirectory, "session.jsonl");
+            Timings.Clear();
             _startedUtcTicks = DateTime.UtcNow.Ticks;
             WriteLocked("session_start", new
             {
@@ -66,7 +67,10 @@ public static class DiagnosticLog
                 if (file.Exists && file.Length >= MaxLogBytes)
                 {
                     var rotated = Path.Combine(_sessionDirectory!, "session-continued.jsonl");
-                    _logPath = rotated;
+                    if (string.Equals(_logPath, Path.Combine(_sessionDirectory!, "session.jsonl"), StringComparison.OrdinalIgnoreCase))
+                        _logPath = rotated;
+                    else
+                        return; // Hard cap: diagnostics must never grow without bound.
                 }
                 File.AppendAllText(_logPath, line + Environment.NewLine);
             }
