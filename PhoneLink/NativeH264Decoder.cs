@@ -80,7 +80,11 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             ffmpeg.av_packet_unref(_packet);
             if (sendResult < 0)
             {
-                StatusChanged?.Invoke("H.264 пакет пропущен: код декодера " + sendResult);
+                // Keep enough packet-level evidence to distinguish malformed NAL data
+                // from an encoder/transport issue without dumping the entire frame.
+                var prefixLength = Math.Min(length, 24);
+                var prefix = Convert.ToHexString(encoded.AsSpan(0, prefixLength));
+                StatusChanged?.Invoke($"H.264 пакет отклонён: код {sendResult}, длина {length} байт, PTS {presentationTimeUs}, начало {prefix}");
                 return;
             }
 
