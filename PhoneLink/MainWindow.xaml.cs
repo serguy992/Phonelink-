@@ -551,14 +551,26 @@ public MainWindow()
             Filter = "Текстовый файл диагностики (*.txt)|*.txt",
             FileName = $"PhoneLink-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
             DefaultExt = ".txt",
-            AddExtension = true
+            AddExtension = true,
+            InitialDirectory = GetDownloadsDirectory(),
+            CheckPathExists = true
         };
         if (dialog.ShowDialog(this) != true) return;
         var exported = DiagnosticLog.Export(dialog.FileName);
         if (exported != null)
-            MessageBox.Show(this, "Диагностика сохранена в одном TXT-файле. Отправьте его в чат.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "Диагностика сохранена в одном TXT-файле в папке «Загрузки». Отправьте его в чат.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
         else
-            MessageBox.Show(this, "Не удалось сохранить архив. Проверьте доступ к выбранной папке.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show(this, "Не удалось сохранить TXT-файл. Проверьте, что папка доступна для записи, и попробуйте выбрать «Загрузки».", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Error);
+    }
+
+    private static string GetDownloadsDirectory()
+    {
+        var downloads = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        return Directory.Exists(downloads)
+            ? downloads
+            : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    }
     }
 
     // Serialize input commands so rapid gestures cannot overtake each other.
