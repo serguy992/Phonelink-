@@ -402,12 +402,22 @@ class CaptureService : Service() {
             val next = packet ?: continue
 
             if (System.nanoTime() - next.queuedAtNs > MAX_PACKET_AGE_NS) {
+                val isKeyFrame = (next.flags and 2) != 0
                 synchronized(queueLock) {
+                    // Drop the stale backlog, but never throw away the fresh recovery
+                    // point itself. Losing this IDR forces another GOP wait and causes
+                    // the long freeze observed after queue recovery.
                     packetQueue.clear()
-                    waitingForKeyFrame = true
+                    waitingForKeyFrame = !isKeyFrame
                 }
-                requestSyncFrame()
-                continue
+                if (!isKeyFrame) {
+                    requestSyncFrame()
+                    continue
+                }
+                // Keep the IDR and send current codec config immediately before it.
+                if (changedConfig.isEmpty()) {
+                    changedConfig = synchronized(queueLock) { codecConfig.toList() }
+                }
             }
 
             changedConfig.forEach { writePacket(output, 1, 0L, it) }
