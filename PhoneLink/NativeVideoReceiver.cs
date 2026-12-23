@@ -25,6 +25,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private bool _awaitingKeyFrame = true;
     private const int MaxQueuedPackets = 12;
     private long _queueResets, _discardedPackets;
+    private int _queueHighWater;
 
     private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt);
 
@@ -67,6 +68,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             lock (_decodeQueueLock)
             {
                 ClearDecodeQueue();
+                _queueResets = 0;
+                _discardedPackets = 0;
+                _queueHighWater = 0;
                 _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
             }
@@ -223,6 +227,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             }
 
             _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp()));
+            _queueHighWater = Math.Max(_queueHighWater, _decodeQueue.Count);
             if (queueWasEmpty) SignalDecoder();
         }
     }
@@ -269,16 +274,17 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     if (now - lastReport >= 5000)
                     {
                         long resets, discarded;
-                        int queued;
+                        int queued, highWater;
                         lock (_decodeQueueLock)
                         {
                             resets = _queueResets;
                             discarded = _discardedPackets;
                             queued = _decodeQueue.Count;
+                            highWater = _queueHighWater;
                         }
                         var ms = decodedPackets == 0 ? 0 : decodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
                         var queueMs = decodedPackets == 0 ? 0 : queueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
-                        DiagnosticLog.Event("decode_window", new { packetsDecoded = decodedPackets, queueDepth = queued, queueResets = resets, discardedPackets = discarded, averageDecodeMs = ms, maxDecodeMs = maxDecodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, averageQueueWaitMs = queueMs, maxQueueWaitMs = maxQueueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency });
+                        DiagnosticLog.Event("decode_window", new { packetsDecoded = decodedPackets, queueDepth = queued, queueHighWater = highWater, queueResets = resets, discardedPackets = discarded, averageDecodeMs = ms, maxDecodeMs = maxDecodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, averageQueueWaitMs = queueMs, maxQueueWaitMs = maxQueueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency });
                         DiagnosticLog.FlushTimings();
                         StatusChanged?.Invoke($"Видео: очередь {queued}, сбросов {resets}, пропущено пакетов {discarded}, ожидание {queueMs:F1} мс, декодирование {ms:F1} мс/пакет.");
                         lastReport = now;
