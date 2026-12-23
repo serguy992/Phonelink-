@@ -25,8 +25,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private bool _awaitingKeyFrame = true;
     private const int MaxQueuedPackets = 12;
     private long _queueResets, _discardedPackets;
+    private int _queueHighWater;
 
-    private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length);
+    private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt);
 
     public event Action<byte[], int, int>? FrameReady;
     public event Action<string>? StatusChanged;
@@ -67,11 +68,15 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             lock (_decodeQueueLock)
             {
                 ClearDecodeQueue();
+                _queueResets = 0;
+                _discardedPackets = 0;
+                _queueHighWater = 0;
                 _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
             }
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
             _receiveTask = ReceivePacketsAsync(stream, _stop.Token);
+            DiagnosticLog.Event("video_receiver_connected", new { width = _width, height = _height, tcpNoDelay = true, receiveBufferBytes = _client.ReceiveBufferSize });
             StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}. H.264 декодируется внутри PhoneLink.");
         }
         catch
@@ -100,6 +105,8 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         try
         {
             var header = new byte[16];
+            long windowStart = Environment.TickCount64, receivedPackets = 0, receivedBytes = 0;
+            long lastPacketAt = 0, maxInterPacketMs = 0;
             while (!token.IsCancellationRequested)
             {
                 try { await ReadExactlyAsync(stream, header, token); }
@@ -113,12 +120,25 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 var pts = ReadInt64(header, 4);
                 var length = ReadInt32(header, 12);
                 if (length <= 0 || length > 16 * 1024 * 1024)
+                {
+                    DiagnosticLog.Event("invalid_packet_length", new { length, pts, flags });
                     throw new InvalidDataException($"Некорректный размер H.264 пакета: {length} байт.");
+                }
 
                 var payload = ArrayPool<byte>.Shared.Rent(length);
                 try
                 {
                     await ReadExactlyAsync(stream, payload, length, token);
+                    var receivedAt = Environment.TickCount64;
+                    if (lastPacketAt != 0) maxInterPacketMs = Math.Max(maxInterPacketMs, receivedAt - lastPacketAt);
+                    lastPacketAt = receivedAt;
+                    receivedPackets++;
+                    receivedBytes += length;
+                    if (receivedAt - windowStart >= 5000)
+                    {
+                        DiagnosticLog.Event("transport_window", new { durationMs = receivedAt - windowStart, packets = receivedPackets, payloadBytes = receivedBytes, averageMbps = receivedBytes * 8.0 / Math.Max(1, receivedAt - windowStart) / 1000.0, maxInterPacketGapMs = maxInterPacketMs });
+                        windowStart = receivedAt; receivedPackets = 0; receivedBytes = 0; maxInterPacketMs = 0;
+                    }
                     EnqueueEncodedPacket(flags, pts, payload, length);
                     payload = null!;
                 }
@@ -131,6 +151,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            DiagnosticLog.Event("transport_error", new { error = ex.ToString() });
             if (!token.IsCancellationRequested)
                 StatusChanged?.Invoke("Ошибка приёма видеопотока: " + ex.Message);
         }
@@ -165,6 +186,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             {
                 _queueResets++;
                 _discardedPackets += _decodeQueue.Count;
+                DiagnosticLog.Event("decode_queue_reset", new { queuedPackets = _decodeQueue.Count, discardedTotal = _discardedPackets, incomingIsKeyFrame = isKeyFrame });
                 ClearDecodeQueue();
                 _awaitingKeyFrame = true;
             }
@@ -175,6 +197,8 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 if (!isKeyFrame)
                 {
                     _discardedPackets++;
+                    if (_discardedPackets <= 20 || _discardedPackets % 100 == 0)
+                        DiagnosticLog.Event("packet_discarded_waiting_for_keyframe", new { pts, flags, length, discardedTotal = _discardedPackets });
                     ArrayPool<byte>.Shared.Return(payload);
                     return;
                 }
@@ -202,7 +226,8 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _awaitingKeyFrame = false;
             }
 
-            _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
+            _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp()));
+            _queueHighWater = Math.Max(_queueHighWater, _decodeQueue.Count);
             if (queueWasEmpty) SignalDecoder();
         }
     }
@@ -216,7 +241,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private async Task DecodeQueuedPacketsAsync(NativeH264Decoder decoder, CancellationToken token)
     {
         long lastReport = Environment.TickCount64;
-        long decodeTicks = 0, decodedPackets = 0;
+        long decodeTicks = 0, decodedPackets = 0, queueWaitTicks = 0, maxQueueWaitTicks = 0, maxDecodeTicks = 0;
         try
         {
             while (!token.IsCancellationRequested)
@@ -233,9 +258,15 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     if (packet == null) break;
                     try
                     {
-                        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var dequeuedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var queueWait = Math.Max(0, dequeuedAt - packet.EnqueuedAt);
+                        queueWaitTicks += queueWait;
+                        maxQueueWaitTicks = Math.Max(maxQueueWaitTicks, queueWait);
+                        var started = dequeuedAt;
                         decoder.DecodePacket(packet.Buffer, packet.Length, packet.Pts);
-                        decodeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - started;
+                        var decodeDuration = System.Diagnostics.Stopwatch.GetTimestamp() - started;
+                        decodeTicks += decodeDuration;
+                        maxDecodeTicks = Math.Max(maxDecodeTicks, decodeDuration);
                         decodedPackets++;
                     }
                     finally { ArrayPool<byte>.Shared.Return(packet.Buffer); }
@@ -243,18 +274,25 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     if (now - lastReport >= 5000)
                     {
                         long resets, discarded;
-                        int queued;
+                        int queued, highWater;
                         lock (_decodeQueueLock)
                         {
                             resets = _queueResets;
                             discarded = _discardedPackets;
                             queued = _decodeQueue.Count;
+                            highWater = _queueHighWater;
                         }
                         var ms = decodedPackets == 0 ? 0 : decodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
-                        StatusChanged?.Invoke($"Видео: очередь {queued}, сбросов {resets}, пропущено пакетов {discarded}, декодирование {ms:F1} мс/пакет.");
+                        var queueMs = decodedPackets == 0 ? 0 : queueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
+                        DiagnosticLog.Event("decode_window", new { packetsDecoded = decodedPackets, queueDepth = queued, queueHighWater = highWater, queueResets = resets, discardedPackets = discarded, averageDecodeMs = ms, maxDecodeMs = maxDecodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, averageQueueWaitMs = queueMs, maxQueueWaitMs = maxQueueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency });
+                        DiagnosticLog.FlushTimings();
+                        StatusChanged?.Invoke($"Видео: очередь {queued}, сбросов {resets}, пропущено пакетов {discarded}, ожидание {queueMs:F1} мс, декодирование {ms:F1} мс/пакет.");
                         lastReport = now;
                         decodeTicks = 0;
                         decodedPackets = 0;
+                        queueWaitTicks = 0;
+                        maxQueueWaitTicks = 0;
+                        maxDecodeTicks = 0;
                     }
                 }
             }
@@ -262,6 +300,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            DiagnosticLog.Event("decoder_worker_error", new { error = ex.ToString() });
             if (!token.IsCancellationRequested)
                 StatusChanged?.Invoke("Ошибка H.264-декодера: " + ex.Message);
         }
