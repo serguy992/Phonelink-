@@ -18,6 +18,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private readonly object _decodeQueueLock = new();
     private readonly Queue<EncodedPacket> _decodeQueue = new();
     private readonly SemaphoreSlim _decodeSignal = new(0, 1);
+    private readonly SemaphoreSlim _controlWriteLock = new(1, 1);
     private Task? _decodeTask;
     // MediaCodec exposes AVC codec configuration as separate CSD buffers (normally SPS and PPS).
     // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
@@ -161,18 +162,20 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     {
         const int CodecConfigFlag = 1;
         const int KeyFrameFlag = 2;
+        var requestKeyFrame = false;
+        var discardPacket = false;
+        var signalDecoder = false;
+
         lock (_decodeQueueLock)
         {
             if ((flags & CodecConfigFlag) != 0)
             {
-                // CSD-0 and CSD-1 arrive as separate PLNK packets. Cache both, but do
-                // not feed isolated SPS/PPS NAL units to avcodec_send_packet.
                 var duplicate = _codecConfigParts.Any(part =>
                     part.Length == length && part.AsSpan().SequenceEqual(payload.AsSpan(0, length)));
                 if (!duplicate)
                 {
                     if (_codecConfigParts.Count >= 8)
-                        _codecConfigParts.Clear(); // Defensive bound for malformed/repeated config packets.
+                        _codecConfigParts.Clear();
                     var copy = new byte[length];
                     Buffer.BlockCopy(payload, 0, copy, 0, length);
                     _codecConfigParts.Add(copy);
@@ -186,49 +189,86 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             {
                 _queueResets++;
                 _discardedPackets += _decodeQueue.Count;
-                DiagnosticLog.Event("decode_queue_reset", new { queuedPackets = _decodeQueue.Count, discardedTotal = _discardedPackets, incomingIsKeyFrame = isKeyFrame });
+                var oldestAgeMs = _decodeQueue.Count == 0 ? 0 :
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - _decodeQueue.Peek().EnqueuedAt) * 1000.0 /
+                    System.Diagnostics.Stopwatch.Frequency;
+                DiagnosticLog.Event("decode_queue_reset", new
+                {
+                    queuedPackets = _decodeQueue.Count,
+                    discardedTotal = _discardedPackets,
+                    incomingIsKeyFrame = isKeyFrame,
+                    oldestQueuedAgeMs = oldestAgeMs
+                });
                 ClearDecodeQueue();
                 _awaitingKeyFrame = true;
+                requestKeyFrame = !isKeyFrame;
             }
 
-            var queueWasEmpty = _decodeQueue.Count == 0;
-            if (_awaitingKeyFrame)
+            if (_awaitingKeyFrame && !isKeyFrame)
             {
-                if (!isKeyFrame)
-                {
-                    _discardedPackets++;
-                    if (_discardedPackets <= 20 || _discardedPackets % 100 == 0)
-                        DiagnosticLog.Event("packet_discarded_waiting_for_keyframe", new { pts, flags, length, discardedTotal = _discardedPackets });
-                    ArrayPool<byte>.Shared.Return(payload);
-                    return;
-                }
-
-                // Parameter sets are not standalone video frames. Some FFmpeg H.264
-                // decoders reject an SPS/PPS-only AVPacket (notably the 29-byte CSD
-                // packet reported by affected devices). Prefix the complete cached
-                // Annex-B configuration directly to the IDR access unit instead.
-                if (_codecConfigParts.Count > 0)
-                {
-                    var configLength = _codecConfigParts.Sum(part => part.Length);
-                    var combinedLength = checked(configLength + length);
-                    var combinedBuffer = ArrayPool<byte>.Shared.Rent(combinedLength);
-                    var offset = 0;
-                    foreach (var part in _codecConfigParts)
-                    {
-                        Buffer.BlockCopy(part, 0, combinedBuffer, offset, part.Length);
-                        offset += part.Length;
-                    }
-                    Buffer.BlockCopy(payload, 0, combinedBuffer, offset, length);
-                    ArrayPool<byte>.Shared.Return(payload);
-                    payload = combinedBuffer;
-                    length = combinedLength;
-                }
-                _awaitingKeyFrame = false;
+                _discardedPackets++;
+                if (_discardedPackets <= 20 || _discardedPackets % 100 == 0)
+                    DiagnosticLog.Event("packet_discarded_waiting_for_keyframe", new { pts, flags, length, discardedTotal = _discardedPackets });
+                discardPacket = true;
             }
+            else
+            {
+                if (_awaitingKeyFrame)
+                {
+                    // Prefix cached SPS/PPS to the IDR access unit so recovery does not
+                    // depend on the decoder retaining parameter sets from a discarded GOP.
+                    if (_codecConfigParts.Count > 0)
+                    {
+                        var configLength = _codecConfigParts.Sum(part => part.Length);
+                        var combinedLength = checked(configLength + length);
+                        var combinedBuffer = ArrayPool<byte>.Shared.Rent(combinedLength);
+                        var offset = 0;
+                        foreach (var part in _codecConfigParts)
+                        {
+                            Buffer.BlockCopy(part, 0, combinedBuffer, offset, part.Length);
+                            offset += part.Length;
+                        }
+                        Buffer.BlockCopy(payload, 0, combinedBuffer, offset, length);
+                        ArrayPool<byte>.Shared.Return(payload);
+                        payload = combinedBuffer;
+                        length = combinedLength;
+                    }
+                    _awaitingKeyFrame = false;
+                    DiagnosticLog.Event("keyframe_recovery", new { pts, length });
+                }
 
-            _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp()));
-            _queueHighWater = Math.Max(_queueHighWater, _decodeQueue.Count);
-            if (queueWasEmpty) SignalDecoder();
+                signalDecoder = _decodeQueue.Count == 0;
+                _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp()));
+                _queueHighWater = Math.Max(_queueHighWater, _decodeQueue.Count);
+            }
+        }
+
+        if (discardPacket)
+            ArrayPool<byte>.Shared.Return(payload);
+        if (requestKeyFrame)
+            _ = RequestKeyFrameAsync();
+        if (signalDecoder)
+            SignalDecoder();
+    }
+
+    private async Task RequestKeyFrameAsync()
+    {
+        await _controlWriteLock.WaitAsync();
+        try
+        {
+            var stream = _client?.GetStream();
+            if (stream == null || !stream.CanWrite)
+                return;
+            await stream.WriteAsync(new byte[] { 0x50, 0x4c, 0x4e, 0x52 });
+            DiagnosticLog.Event("keyframe_request_sent", new { reason = "decode_queue_overflow" });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Event("keyframe_request_error", new { error = ex.Message });
+        }
+        finally
+        {
+            _controlWriteLock.Release();
         }
     }
 
