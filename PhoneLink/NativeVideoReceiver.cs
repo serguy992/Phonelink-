@@ -179,19 +179,25 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     return;
                 }
 
-                // Recover only at an IDR, with the complete cached SPS+PPS sequence
-                // placed in one Annex-B packet immediately before that IDR.
+                // Parameter sets are not standalone video frames. Some FFmpeg H.264
+                // decoders reject an SPS/PPS-only AVPacket (notably the 29-byte CSD
+                // packet reported by affected devices). Prefix the complete cached
+                // Annex-B configuration directly to the IDR access unit instead.
                 if (_codecConfigParts.Count > 0)
                 {
                     var configLength = _codecConfigParts.Sum(part => part.Length);
-                    var configBuffer = ArrayPool<byte>.Shared.Rent(configLength);
+                    var combinedLength = checked(configLength + length);
+                    var combinedBuffer = ArrayPool<byte>.Shared.Rent(combinedLength);
                     var offset = 0;
                     foreach (var part in _codecConfigParts)
                     {
-                        Buffer.BlockCopy(part, 0, configBuffer, offset, part.Length);
+                        Buffer.BlockCopy(part, 0, combinedBuffer, offset, part.Length);
                         offset += part.Length;
                     }
-                    _decodeQueue.Enqueue(new EncodedPacket(CodecConfigFlag, 0, configBuffer, configLength));
+                    Buffer.BlockCopy(payload, 0, combinedBuffer, offset, length);
+                    ArrayPool<byte>.Shared.Return(payload);
+                    payload = combinedBuffer;
+                    length = combinedLength;
                 }
                 _awaitingKeyFrame = false;
             }
