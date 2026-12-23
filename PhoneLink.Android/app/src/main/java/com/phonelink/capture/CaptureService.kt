@@ -346,7 +346,7 @@ class CaptureService : Service() {
                 activeClient = client
                 try {
                     client.tcpNoDelay = true
-                    client.sendBufferSize = 16 * 1024
+                    client.sendBufferSize = 128 * 1024
                     client.use { streamTo(it, captureWidth, captureHeight) }
                 } catch (e: Exception) {
                     if (running.get()) {
@@ -367,7 +367,7 @@ class CaptureService : Service() {
     }
 
     private fun streamTo(socket: Socket, width: Int, height: Int) {
-        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 8 * 1024))
+        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 64 * 1024))
         output.write(byteArrayOf(0x50, 0x4c, 0x4e, 0x4b))
         output.writeInt(1)
         output.writeInt(width)
