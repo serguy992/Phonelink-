@@ -14,6 +14,7 @@ public static class DiagnosticLog
     private static string? _logPath;
     private static long _startedUtcTicks;
     private const long MaxLogBytes = 20 * 1024 * 1024;
+    private static readonly Dictionary<string, (long Count, long TotalTicks, long MaxTicks)> Timings = new();
 
     public static bool IsActive
     {
@@ -70,6 +71,36 @@ public static class DiagnosticLog
                 File.AppendAllText(_logPath, line + Environment.NewLine);
             }
             catch { /* Diagnostics must never interrupt the video pipeline. */ }
+        }
+    }
+
+    public static void Timing(string stage, long elapsedTicks)
+    {
+        lock (Gate)
+        {
+            if (_logPath == null) return;
+            Timings.TryGetValue(stage, out var current);
+            Timings[stage] = (current.Count + 1, current.TotalTicks + Math.Max(0, elapsedTicks),
+                Math.Max(current.MaxTicks, elapsedTicks));
+        }
+    }
+
+    public static void FlushTimings()
+    {
+        lock (Gate)
+        {
+            if (_logPath == null || Timings.Count == 0) return;
+            var frequency = System.Diagnostics.Stopwatch.Frequency;
+            var snapshot = Timings.ToDictionary(
+                item => item.Key,
+                item => new
+                {
+                    count = item.Value.Count,
+                    averageMs = item.Value.Count == 0 ? 0 : item.Value.TotalTicks * 1000.0 / frequency / item.Value.Count,
+                    maxMs = item.Value.MaxTicks * 1000.0 / frequency
+                });
+            Timings.Clear();
+            WriteLocked("stage_timings", snapshot);
         }
     }
 
