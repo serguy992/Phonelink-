@@ -25,6 +25,8 @@ public partial class MainWindow : Window
     private bool _dark = true;
     private bool _allowClose;
     private bool _gameModeChangeGuard;
+    private long _diagnosticFrameCount;
+    private long _diagnosticPresentTicks;
 public MainWindow()
     {
         InitializeComponent();
@@ -480,8 +482,19 @@ public MainWindow()
                 {
                     var presentStarted = Stopwatch.GetTimestamp();
                     target.PresentFrame(frame, width, height);
-                    var presentMs = Stopwatch.GetElapsedTime(presentStarted).TotalMilliseconds;
-                    DiagnosticLog.Event("frame_submit", new { width, height, presentCallMs = Math.Round(presentMs, 3) });
+                    Interlocked.Add(ref _diagnosticPresentTicks, Stopwatch.GetTimestamp() - presentStarted);
+                    var frameCount = Interlocked.Increment(ref _diagnosticFrameCount);
+                    if (frameCount % 120 == 0)
+                    {
+                        var elapsedTicks = Interlocked.Exchange(ref _diagnosticPresentTicks, 0);
+                        DiagnosticLog.Event("frame_submit_window", new
+                        {
+                            frames = 120,
+                            averagePresentCallMs = Math.Round(elapsedTicks * 1000.0 / Stopwatch.Frequency / 120, 3),
+                            width,
+                            height
+                        });
+                    }
                 }
                 else System.Buffers.ArrayPool<byte>.Shared.Return(frame);
             };
