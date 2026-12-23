@@ -416,6 +416,8 @@ public MainWindow()
         }
         try
         {
+            DiagnosticLog.Start(WifiModeRadio.IsChecked == true ? "Wi-Fi" : "USB", new { maxSize = MaxSizeBox.Text, fps = FpsBox.Text, bitrate = BitrateBox.Text, audio = AudioCheck.IsChecked == true });
+            DiagnosticLog.Event("connection_start");
             SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
             try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
             await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
@@ -474,10 +476,20 @@ public MainWindow()
             receiver.FrameReady += (frame, width, height) =>
             {
                 var target = _videoWindow;
-                if (target != null) target.PresentFrame(frame, width, height);
+                if (target != null)
+                {
+                    var presentStarted = Stopwatch.GetTimestamp();
+                    target.PresentFrame(frame, width, height);
+                    var presentMs = Stopwatch.GetElapsedTime(presentStarted).TotalMilliseconds;
+                    DiagnosticLog.Event("frame_submit", new { width, height, presentCallMs = Math.Round(presentMs, 3) });
+                }
                 else System.Buffers.ArrayPool<byte>.Shared.Return(frame);
             };
-            receiver.StatusChanged += message => Dispatcher.BeginInvoke(() => SetConnectionStatus( message));
+            receiver.StatusChanged += message =>
+            {
+                DiagnosticLog.Event("receiver_status", new { message });
+                Dispatcher.BeginInvoke(() => SetConnectionStatus(message));
+            };
 
             SetConnectionStatus( "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.");
             var deadline = DateTime.UtcNow.AddSeconds(90);
@@ -512,9 +524,28 @@ public MainWindow()
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Event("connection_exception", new { error = ex.ToString() });
             await StopStreamAsync();
             SetConnectionStatus( "Не удалось запустить собственный видеоприёмник: " + ex.Message);
         }
+    }
+
+    private void SaveDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Сохранить диагностику PhoneLink",
+            Filter = "ZIP-архив диагностики (*.zip)|*.zip",
+            FileName = $"PhoneLink-Diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.zip",
+            DefaultExt = ".zip",
+            AddExtension = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        var exported = DiagnosticLog.Export(dialog.FileName);
+        if (exported != null)
+            MessageBox.Show(this, "Диагностика сохранена. Отправьте этот ZIP-файл в чат.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Information);
+        else
+            MessageBox.Show(this, "Не удалось сохранить архив. Проверьте доступ к выбранной папке.", "PhoneLink Diagnostic", MessageBoxButton.OK, MessageBoxImage.Error);
     }
 
     // Serialize input commands so rapid gestures cannot overtake each other.
@@ -530,6 +561,7 @@ public MainWindow()
         await _stopLock.WaitAsync();
         try
         {
+            DiagnosticLog.Event("stream_stop_requested");
             var connectCts = _nativeConnectCts;
             _nativeConnectCts = null;
             try { connectCts?.Cancel(); } catch { }
@@ -549,6 +581,7 @@ public MainWindow()
             _videoWindow = null;
             if (window != null && window.IsVisible)
                 await Dispatcher.InvokeAsync(() => window.Close());
+            DiagnosticLog.Stop("stream_stopped");
 
         }
         finally
