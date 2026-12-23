@@ -298,15 +298,22 @@ class CaptureService : Service() {
         var requestKeyFrame = false
         synchronized(queueLock) {
             val isKeyFrame = (packet.flags and 2) != 0
-            if (waitingForKeyFrame) {
-                if (!isKeyFrame) return
-                waitingForKeyFrame = false
-            }
+            if (waitingForKeyFrame && !isKeyFrame) return
+
             if (packetQueue.size >= MAX_QUEUED_FRAMES) {
                 packetQueue.clear()
-                waitingForKeyFrame = true
-                requestKeyFrame = true
+                // If the packet that triggered the reset is itself an IDR, keep it.
+                // Dropping that keyframe and waiting for another one needlessly extends recovery.
+                if (isKeyFrame) {
+                    waitingForKeyFrame = false
+                    packetQueue.addLast(packet)
+                    queueLock.notifyAll()
+                } else {
+                    waitingForKeyFrame = true
+                    requestKeyFrame = true
+                }
             } else {
+                if (isKeyFrame) waitingForKeyFrame = false
                 packetQueue.addLast(packet)
                 queueLock.notifyAll()
             }
