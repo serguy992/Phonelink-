@@ -6,7 +6,7 @@ using FFmpeg.AutoGen.Bindings.DynamicallyLoaded;
 
 namespace PhoneLink.Video;
 
-/// <summary>In-process H.264 decoder with DXVA2 acceleration and software fallback.</summary>
+/// <summary>In-process H.264 decoder with D3D11VA acceleration and software fallback.</summary>
 public sealed unsafe class NativeH264Decoder : IDisposable
 {
     private static readonly object LoaderGate = new();
@@ -86,12 +86,12 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         if (result >= 0)
         {
             StatusChanged?.Invoke(_hardwareDecodeEnabled
-                ? "H.264: аппаратное декодирование DXVA2 настроено."
+                ? "H.264: аппаратное декодирование D3D11VA настроено."
                 : "H.264: используется программное декодирование FFmpeg.");
             return;
         }
 
-        // Some legacy drivers expose DXVA2 but reject a particular H.264 profile.
+        // Some legacy drivers expose D3D11VA but reject a particular H.264 profile.
         if (_hardwareDecodeEnabled)
         {
             FreeCodecContext();
@@ -108,7 +108,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             result = ffmpeg.avcodec_open2(_codecContext, codec, null);
             if (result >= 0)
             {
-                StatusChanged?.Invoke("DXVA2 не принял текущий видеопрофиль; включён программный декодер.");
+                StatusChanged?.Invoke("D3D11VA не принял текущий видеопрофиль; включён программный декодер.");
                 return;
             }
         }
@@ -123,12 +123,12 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             var config = ffmpeg.avcodec_get_hw_config(codec, index);
             if (config == null) break;
             if ((config->methods & ffmpeg.AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) == 0 ||
-                config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_DXVA2)
+                config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA)
                 continue;
 
             AVBufferRef* device = null;
             var result = ffmpeg.av_hwdevice_ctx_create(
-                &device, AVHWDeviceType.AV_HWDEVICE_TYPE_DXVA2, null, null, 0);
+                &device, AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA, null, null, 0);
             _hardwareDeviceContext = device;
             if (result < 0 || _hardwareDeviceContext == null)
             {
@@ -158,7 +158,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
             if (*format == _requestedHardwarePixelFormat) return *format;
 
-        // FFmpeg lists its preferred software format last; use it if DXVA2 is rejected.
+        // FFmpeg lists its preferred software format last; use it if D3D11VA is rejected.
         var selected = AVPixelFormat.AV_PIX_FMT_NONE;
         for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
             selected = *format;
@@ -200,7 +200,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                         var transferResult = ffmpeg.av_hwframe_transfer_data(_transferFrame, _frame, 0);
                         if (transferResult < 0)
                         {
-                            StatusChanged?.Invoke($"DXVA2: ошибка передачи кадра для вывода (код {transferResult}).");
+                            StatusChanged?.Invoke($"D3D11VA: ошибка передачи кадра для вывода (код {transferResult}).");
                             continue;
                         }
                         PublishFrame(_transferFrame);
