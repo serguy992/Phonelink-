@@ -49,9 +49,9 @@ class CaptureService : Service() {
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
-        private const val MAX_QUEUED_FRAMES = 8
+        private const val MAX_QUEUED_FRAMES = 5
         // Do not let a slow receiver display video that is already noticeably stale.
-        private const val MAX_PACKET_AGE_NS = 250_000_000L
+        private const val MAX_PACKET_AGE_NS = 150_000_000L
     }
 
     private data class VideoPacket(val flags: Int, val pts: Long, val bytes: ByteArray, val queuedAtNs: Long = System.nanoTime())
@@ -131,6 +131,8 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_FRAME_RATE, captureFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            // Avoid B-frame reordering: the PC should decode the newest capture frame immediately.
+            if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
         }
         return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -346,7 +348,7 @@ class CaptureService : Service() {
                 activeClient = client
                 try {
                     client.tcpNoDelay = true
-                    client.sendBufferSize = 16 * 1024
+                    client.sendBufferSize = 256 * 1024
                     client.use { streamTo(it, captureWidth, captureHeight) }
                 } catch (e: Exception) {
                     if (running.get()) {
