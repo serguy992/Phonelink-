@@ -279,6 +279,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                         var ms = decodedPackets == 0 ? 0 : decodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
                         var queueMs = decodedPackets == 0 ? 0 : queueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / decodedPackets;
                         DiagnosticLog.Event("decode_window", new { packetsDecoded = decodedPackets, queueDepth = queued, queueResets = resets, discardedPackets = discarded, averageDecodeMs = ms, maxDecodeMs = maxDecodeTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, averageQueueWaitMs = queueMs, maxQueueWaitMs = maxQueueWaitTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency });
+                        DiagnosticLog.FlushTimings();
                         StatusChanged?.Invoke($"Видео: очередь {queued}, сбросов {resets}, пропущено пакетов {discarded}, ожидание {queueMs:F1} мс, декодирование {ms:F1} мс/пакет.");
                         lastReport = now;
                         decodeTicks = 0;
