@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using FFmpeg.AutoGen.Abstractions;
@@ -184,6 +185,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             {
                 var prefixLength = Math.Min(length, 24);
                 var prefix = Convert.ToHexString(encoded.AsSpan(0, prefixLength));
+                DiagnosticLog.Event("h264_packet_rejected", new { errorCode = sendResult, length, pts = presentationTimeUs, prefix });
                 StatusChanged?.Invoke($"H.264 пакет отклонён: код {sendResult}, длина {length} байт, PTS {presentationTimeUs}, начало {prefix}");
                 return;
             }
@@ -197,7 +199,9 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                     if (_hardwareDecodeEnabled && _frame->format == (int)_hardwarePixelFormat)
                     {
                         ffmpeg.av_frame_unref(_transferFrame);
+                        var readbackStarted = Stopwatch.GetTimestamp();
                         var transferResult = ffmpeg.av_hwframe_transfer_data(_transferFrame, _frame, 0);
+                        DiagnosticLog.Timing("d3d11va_readback", Stopwatch.GetTimestamp() - readbackStarted);
                         if (transferResult < 0)
                         {
                             StatusChanged?.Invoke($"D3D11VA: ошибка передачи кадра для вывода (код {transferResult}).");
@@ -251,8 +255,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             {
                 _destinationData[0] = destination;
                 _destinationLines[0] = width * 4;
+                var conversionStarted = Stopwatch.GetTimestamp();
                 var rows = ffmpeg.sws_scale(_scaler, _sourceData, _sourceLines, 0, height,
                     _destinationData, _destinationLines);
+                DiagnosticLog.Timing("pixel_conversion_bgra", Stopwatch.GetTimestamp() - conversionStarted);
                 if (rows != height)
                     throw new InvalidDataException($"H.264 декодер вернул неполный кадр: {rows}/{height} строк.");
             }
