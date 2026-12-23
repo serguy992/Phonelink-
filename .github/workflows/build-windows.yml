@@ -2,8 +2,15 @@ name: Build PhoneLink native Windows app and diagnostics
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'PhoneLink/**'
+      - 'PhoneLink.Android/**'
+      - 'installer/**'
+      - '.github/workflows/build-windows.yml'
   push:
-    branches: [ fix/ordered-screen-input, fix/pointer-async-no-ack, fix/h264-codec-config-recovery, main, feature/native-android-video, feature/d3d11-video-output, feature/scrcpy-low-latency-pipeline, fix/prevent-video-latency-drift, fix/live-video-queue-and-landscape, perf/dxva2-h264-hardware-decode ]
+    branches: [ fix/ordered-screen-input, fix/pointer-async-no-ack, fix/h264-codec-config-recovery, main, feature/native-android-video, feature/d3d11-video-output, feature/scrcpy-low-latency-pipeline, fix/prevent-video-latency-drift, fix/live-video-queue-and-landscape, perf/dxva2-h264-hardware-decode, perf/d3d11-zero-copy-low-latency ]
     paths:
       - 'PhoneLink/**'
       - 'PhoneLink.Android/**'
