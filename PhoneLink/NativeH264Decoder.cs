@@ -122,7 +122,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         {
             var config = ffmpeg.avcodec_get_hw_config(codec, index);
             if (config == null) break;
-            if ((config->methods & (AVCodecHWConfigMethod)1) == 0 ||
+            if ((config->methods & (AvCodecHwConfigMethod)1) == 0 ||
                 config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA)
                 continue;
 
