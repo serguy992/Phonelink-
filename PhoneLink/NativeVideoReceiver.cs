@@ -38,7 +38,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 16 * 1024 };
+            _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 128 * 1024 };
             await _client.ConnectAsync(host, port, _stop.Token);
             var stream = _client.GetStream();
 
@@ -76,7 +76,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             }
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
             _receiveTask = ReceivePacketsAsync(stream, _stop.Token);
-            DiagnosticLog.Event("video_receiver_connected", new { width = _width, height = _height, tcpNoDelay = true, receiveBufferBytes = _client.ReceiveBufferSize });
+            DiagnosticLog.Event("video_receiver_connected", new { width = _width, height = _height, tcpNoDelay = true, receiveBufferBytes = _client.ReceiveBufferSize, requestedReceiveBufferBytes = 128 * 1024 });
             StatusChanged?.Invoke($"Собственный видеоприёмник подключён: {_width}×{_height}. H.264 декодируется внутри PhoneLink.");
         }
         catch
