@@ -57,6 +57,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         // Keep this bounded: on low-end dual-core systems more decoder threads
         // increase contention and can make presentation less stable.
         _codecContext->thread_count = Math.Clamp(Environment.ProcessorCount, 1, 2);
+        _codecContext->thread_type = ffmpeg.FF_THREAD_SLICE;
         _codecContext->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
         Check(ffmpeg.avcodec_open2(_codecContext, codec, null), "Не удалось открыть H.264 декодер.");
 
