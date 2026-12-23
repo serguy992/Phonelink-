@@ -169,6 +169,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _awaitingKeyFrame = true;
             }
 
+            var queueWasEmpty = _decodeQueue.Count == 0;
             if (_awaitingKeyFrame)
             {
                 if (!isKeyFrame)
@@ -195,7 +196,6 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _awaitingKeyFrame = false;
             }
 
-            var queueWasEmpty = _decodeQueue.Count == 0;
             _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length));
             if (queueWasEmpty) SignalDecoder();
         }
