@@ -128,3 +128,5 @@ jobs:
           name: PhoneLink-Setup
           path: installer-output/PhoneLink-Setup.exe
           if-no-files-found: error
+
+# Rebuild release after H.264 SPS/PPS decoder fix.
