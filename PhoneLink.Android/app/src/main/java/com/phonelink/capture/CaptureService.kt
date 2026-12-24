@@ -600,10 +600,21 @@ class CaptureService : Service() {
     private fun sendSourceTelemetry(output: DataOutputStream, writeTotalMs: Double, writeMaxMs: Double, writeSamples: Long) {
         val queueDepth: Int
         synchronized(queueLock) { queueDepth = packetQueue.size }
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        telemetryInteractive = power.isInteractive
+        telemetryThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
         val payload = org.json.JSONObject()
             .put("targetFps", captureFps)
             .put("sourceFps", telemetrySourceFps)
             .put("maxPtsGapMs", telemetryMaxPtsGapMs)
+            .put("codecName", telemetryCodecName)
+            .put("codecHardware", telemetryCodecHardware)
+            .put("dequeueTryAgainCount", telemetryDequeueTimeouts)
+            .put("maxDequeueWaitMs", telemetryMaxDequeueWaitMs)
+            .put("maxOutputWallGapMs", telemetryMaxOutputWallGapMs)
+            .put("virtualDisplayState", telemetryVirtualDisplayState)
+            .put("deviceInteractive", telemetryInteractive)
+            .put("thermalStatus", telemetryThermalStatus)
             .put("sendQueueDepth", queueDepth)
             .put("sendQueueHighWater", telemetryQueueHighWater)
             .put("sendQueueDropsTotal", telemetryQueueDrops)
