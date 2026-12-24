@@ -151,19 +151,49 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, captureBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, captureFps)
-            // KEY_FRAME_RATE is a rate-control hint for surface input. On Android 10+
-            // also set the explicit encoder ceiling so 60 Hz display refreshes do not
-            // overwhelm a PC configured for 30 FPS.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, captureFps.toFloat())
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
+
+        // Prefer a hardware AVC encoder; the generic API may choose software encoding.
+        val candidates = try {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } &&
+                        try {
+                            info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                                .videoCapabilities.areSizeAndRateSupported(width, height, captureFps.toDouble())
+                        } catch (_: Exception) { false }
+                }
+                .sortedByDescending { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && it.isHardwareAccelerated }
+        } catch (_: Exception) { emptyList() }
+
+        for (info in candidates) {
+            var candidate: MediaCodec? = null
+            try {
+                candidate = MediaCodec.createByCodecName(info.name)
+                candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                telemetryCodecName = info.name
+                telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isHardwareAccelerated
+                Log.i(TAG, "Selected AVC encoder: " + info.name + ", hardware=" + telemetryCodecHardware)
+                return candidate
+            } catch (e: Exception) {
+                Log.w(TAG, "Encoder " + info.name + " rejected; trying next", e)
+                try { candidate?.release() } catch (_: Exception) { }
+            }
+        }
+
         return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            telemetryCodecName = name
+            telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                    .firstOrNull { it.name == name }?.isHardwareAccelerated == true
+            Log.w(TAG, "Fallback AVC encoder: " + name + ", hardware=" + telemetryCodecHardware)
         }
     }
-
     private fun startCapture(resultCode: Int, data: Intent, maxSize: Int, fps: Int, bitrate: Int) {
         captureMaxSize = maxSize
         captureFps = fps
