@@ -157,7 +157,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                     d3dContext->BindFlags = 0x8; // D3D11_BIND_SHADER_RESOURCE (NV12 plane SRVs).
                     // FFmpeg and the presenter share one immediate context. Use the same
                     // recursive monitor for FFmpeg's D3D11 calls and our draw/resize calls.
-                    d3dContext->lock.Pointer = Marshal.GetFunctionPointerForDelegate(SharedD3DLockCallback);
+                    d3dContext->@lock.Pointer = Marshal.GetFunctionPointerForDelegate(SharedD3DLockCallback);
                     d3dContext->unlock.Pointer = Marshal.GetFunctionPointerForDelegate(SharedD3DUnlockCallback);
                     Marshal.AddRef(sharedD3dDevice);
                     result = ffmpeg.av_hwdevice_ctx_init(device);
