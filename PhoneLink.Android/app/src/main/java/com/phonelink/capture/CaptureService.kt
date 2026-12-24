@@ -483,7 +483,9 @@ class CaptureService : Service() {
 
             if (System.nanoTime() - next.queuedAtNs > MAX_PACKET_AGE_NS) {
                 synchronized(queueLock) {
+                    telemetryQueueDrops += packetQueue.size.toLong() + 1L
                     packetQueue.clear()
+                    telemetryQueueDepth = 0
                     waitingForKeyFrame = true
                 }
                 requestSyncFrame()
