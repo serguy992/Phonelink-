@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -18,6 +19,7 @@ import android.os.IBinder
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -50,7 +52,7 @@ class CaptureService : Service() {
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
-        private const val MAX_QUEUED_FRAMES = 8
+        private const val MAX_QUEUED_FRAMES = 6
         // Do not let a slow receiver display video that is already noticeably stale.
         private const val MAX_PACKET_AGE_NS = 250_000_000L
     }
@@ -91,6 +93,15 @@ class CaptureService : Service() {
     @Volatile private var telemetryAvgWriteMs = 0.0
     @Volatile private var telemetryMaxWriteMs = 0.0
     @Volatile private var telemetryWriteSamples = 0L
+    @Volatile private var telemetryCodecName = "unknown"
+    @Volatile private var telemetryCodecHardware = false
+    @Volatile private var telemetryDequeueTimeouts = 0L
+    @Volatile private var telemetryMaxDequeueWaitMs = 0.0
+    @Volatile private var telemetryMaxOutputWallGapMs = 0.0
+    @Volatile private var telemetryLastOutputAtNs = 0L
+    @Volatile private var telemetryVirtualDisplayState = "starting"
+    @Volatile private var telemetryThermalStatus = -1
+    @Volatile private var telemetryInteractive = true
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
@@ -141,14 +152,49 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, captureBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, captureFps)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, captureFps.toFloat())
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
+
+        // Prefer a hardware AVC encoder; the generic API may choose software encoding.
+        val candidates = try {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } &&
+                        try {
+                            info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                                .videoCapabilities.areSizeAndRateSupported(width, height, captureFps.toDouble())
+                        } catch (_: Exception) { false }
+                }
+                .sortedByDescending { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && it.isHardwareAccelerated }
+        } catch (_: Exception) { emptyList() }
+
+        for (info in candidates) {
+            var candidate: MediaCodec? = null
+            try {
+                candidate = MediaCodec.createByCodecName(info.name)
+                candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                telemetryCodecName = info.name
+                telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isHardwareAccelerated
+                Log.i(TAG, "Selected AVC encoder: " + info.name + ", hardware=" + telemetryCodecHardware)
+                return candidate
+            } catch (e: Exception) {
+                Log.w(TAG, "Encoder " + info.name + " rejected; trying next", e)
+                try { candidate?.release() } catch (_: Exception) { }
+            }
+        }
+
         return MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
             configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            telemetryCodecName = name
+            telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                    .firstOrNull { it.name == name }?.isHardwareAccelerated == true
+            Log.w(TAG, "Fallback AVC encoder: " + name + ", hardware=" + telemetryCodecHardware)
         }
     }
-
     private fun startCapture(resultCode: Int, data: Intent, maxSize: Int, fps: Int, bitrate: Int) {
         captureMaxSize = maxSize
         captureFps = fps
@@ -172,8 +218,24 @@ class CaptureService : Service() {
         encoder = initialEncoder
         display = projection!!.createVirtualDisplay(
             "PhoneLink", width, height, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface,
+            object : VirtualDisplay.Callback() {
+                override fun onPaused() {
+                    telemetryVirtualDisplayState = "paused"
+                    Log.w(TAG, "VirtualDisplay onPaused")
+                }
+                override fun onResumed() {
+                    telemetryVirtualDisplayState = "active"
+                    Log.i(TAG, "VirtualDisplay onResumed")
+                }
+                override fun onStopped() {
+                    telemetryVirtualDisplayState = "stopped"
+                    Log.e(TAG, "VirtualDisplay onStopped")
+                }
+            },
+            Handler(Looper.getMainLooper())
         )
+        telemetryVirtualDisplayState = "active"
         synchronized(queueLock) {
             packetQueue.clear()
             codecConfig.clear()
@@ -259,9 +321,17 @@ class CaptureService : Service() {
         var fpsWindowFrames = 0L
         var lastOutputPtsUs = -1L
         var maxPtsGapUs = 0L
+        var lastOutputAtNs = 0L
+        var maxOutputWallGapMs = 0.0
+        var dequeueTimeouts = 0L
+        var maxDequeueWaitMs = 0.0
         while (running.get() && !Thread.currentThread().isInterrupted) {
             try {
+                val dequeueStartedNs = System.nanoTime()
                 val index = codec.dequeueOutputBuffer(info, 10_000)
+                val dequeueWaitMs = (System.nanoTime() - dequeueStartedNs) / 1_000_000.0
+                maxDequeueWaitMs = maxOf(maxDequeueWaitMs, dequeueWaitMs)
+                if (index == MediaCodec.INFO_TRY_AGAIN_LATER) dequeueTimeouts++
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val fmt = codec.outputFormat
@@ -294,12 +364,27 @@ class CaptureService : Service() {
                                         maxPtsGapUs = maxOf(maxPtsGapUs, info.presentationTimeUs - lastOutputPtsUs)
                                     lastOutputPtsUs = maxOf(lastOutputPtsUs, info.presentationTimeUs)
                                     val nowNs = System.nanoTime()
+                                    if (lastOutputAtNs != 0L)
+                                        maxOutputWallGapMs = maxOf(maxOutputWallGapMs, (nowNs - lastOutputAtNs) / 1_000_000.0)
+                                    lastOutputAtNs = nowNs
+                                    telemetryLastOutputAtNs = nowNs
                                     if (nowNs - fpsWindowStartNs >= 5_000_000_000L) {
                                         telemetrySourceFps = fpsWindowFrames * 1_000_000_000.0 / (nowNs - fpsWindowStartNs)
                                         telemetryMaxPtsGapMs = maxPtsGapUs / 1000.0
+                                        telemetryDequeueTimeouts = dequeueTimeouts
+                                        telemetryMaxDequeueWaitMs = maxDequeueWaitMs
+                                        telemetryMaxOutputWallGapMs = maxOutputWallGapMs
+                                        Log.i(TAG, "Encoder window: fps=" + telemetrySourceFps +
+                                            ", ptsGapMs=" + telemetryMaxPtsGapMs +
+                                            ", wallGapMs=" + telemetryMaxOutputWallGapMs +
+                                            ", dequeueTimeouts=" + dequeueTimeouts +
+                                            ", maxWaitMs=" + maxDequeueWaitMs)
                                         fpsWindowStartNs = nowNs
                                         fpsWindowFrames = 0
                                         maxPtsGapUs = 0
+                                        maxOutputWallGapMs = 0.0
+                                        dequeueTimeouts = 0
+                                        maxDequeueWaitMs = 0.0
                                     }
                                     enqueueFrame(packet)
                                 }
@@ -517,9 +602,27 @@ class CaptureService : Service() {
     private fun sendSourceTelemetry(output: DataOutputStream, writeTotalMs: Double, writeMaxMs: Double, writeSamples: Long) {
         val queueDepth: Int
         synchronized(queueLock) { queueDepth = packetQueue.size }
+        val power = getSystemService(POWER_SERVICE) as PowerManager
+        telemetryInteractive = power.isInteractive
+        telemetryThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+        val refreshRate = (getSystemService(DISPLAY_SERVICE) as DisplayManager)
+            .getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate?.toDouble() ?: 0.0
+        val lastOutputAgeMs = if (telemetryLastOutputAtNs > 0L)
+            (System.nanoTime() - telemetryLastOutputAtNs) / 1_000_000.0 else -1.0
         val payload = org.json.JSONObject()
+            .put("targetFps", captureFps)
             .put("sourceFps", telemetrySourceFps)
             .put("maxPtsGapMs", telemetryMaxPtsGapMs)
+            .put("codecName", telemetryCodecName)
+            .put("codecHardware", telemetryCodecHardware)
+            .put("dequeueTryAgainCount", telemetryDequeueTimeouts)
+            .put("maxDequeueWaitMs", telemetryMaxDequeueWaitMs)
+            .put("maxOutputWallGapMs", telemetryMaxOutputWallGapMs)
+            .put("lastOutputAgeMs", lastOutputAgeMs)
+            .put("displayRefreshRate", refreshRate)
+            .put("virtualDisplayState", telemetryVirtualDisplayState)
+            .put("deviceInteractive", telemetryInteractive)
+            .put("thermalStatus", telemetryThermalStatus)
             .put("sendQueueDepth", queueDepth)
             .put("sendQueueHighWater", telemetryQueueHighWater)
             .put("sendQueueDropsTotal", telemetryQueueDrops)

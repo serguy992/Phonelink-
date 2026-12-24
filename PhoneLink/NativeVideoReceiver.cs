@@ -25,7 +25,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
     private readonly List<byte[]> _codecConfigParts = new();
     private bool _awaitingKeyFrame = true;
-    private const int MaxQueuedPackets = 12;
+    private const int MaxQueuedPackets = 6;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
     private long _decodedFramesTotal;
