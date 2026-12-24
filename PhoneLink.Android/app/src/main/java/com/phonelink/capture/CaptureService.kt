@@ -98,6 +98,7 @@ class CaptureService : Service() {
     @Volatile private var telemetryDequeueTimeouts = 0L
     @Volatile private var telemetryMaxDequeueWaitMs = 0.0
     @Volatile private var telemetryMaxOutputWallGapMs = 0.0
+    @Volatile private var telemetryLastOutputAtNs = 0L
     @Volatile private var telemetryVirtualDisplayState = "starting"
     @Volatile private var telemetryThermalStatus = -1
     @Volatile private var telemetryInteractive = true
@@ -366,6 +367,7 @@ class CaptureService : Service() {
                                     if (lastOutputAtNs != 0L)
                                         maxOutputWallGapMs = maxOf(maxOutputWallGapMs, (nowNs - lastOutputAtNs) / 1_000_000.0)
                                     lastOutputAtNs = nowNs
+                                    telemetryLastOutputAtNs = nowNs
                                     if (nowNs - fpsWindowStartNs >= 5_000_000_000L) {
                                         telemetrySourceFps = fpsWindowFrames * 1_000_000_000.0 / (nowNs - fpsWindowStartNs)
                                         telemetryMaxPtsGapMs = maxPtsGapUs / 1000.0
@@ -603,6 +605,10 @@ class CaptureService : Service() {
         val power = getSystemService(POWER_SERVICE) as PowerManager
         telemetryInteractive = power.isInteractive
         telemetryThermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+        val refreshRate = (getSystemService(DISPLAY_SERVICE) as DisplayManager)
+            .getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate?.toDouble() ?: 0.0
+        val lastOutputAgeMs = if (telemetryLastOutputAtNs > 0L)
+            (System.nanoTime() - telemetryLastOutputAtNs) / 1_000_000.0 else -1.0
         val payload = org.json.JSONObject()
             .put("targetFps", captureFps)
             .put("sourceFps", telemetrySourceFps)
@@ -612,6 +618,8 @@ class CaptureService : Service() {
             .put("dequeueTryAgainCount", telemetryDequeueTimeouts)
             .put("maxDequeueWaitMs", telemetryMaxDequeueWaitMs)
             .put("maxOutputWallGapMs", telemetryMaxOutputWallGapMs)
+            .put("lastOutputAgeMs", lastOutputAgeMs)
+            .put("displayRefreshRate", refreshRate)
             .put("virtualDisplayState", telemetryVirtualDisplayState)
             .put("deviceInteractive", telemetryInteractive)
             .put("thermalStatus", telemetryThermalStatus)
