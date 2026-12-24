@@ -320,9 +320,17 @@ class CaptureService : Service() {
         var fpsWindowFrames = 0L
         var lastOutputPtsUs = -1L
         var maxPtsGapUs = 0L
+        var lastOutputAtNs = 0L
+        var maxOutputWallGapMs = 0.0
+        var dequeueTimeouts = 0L
+        var maxDequeueWaitMs = 0.0
         while (running.get() && !Thread.currentThread().isInterrupted) {
             try {
+                val dequeueStartedNs = System.nanoTime()
                 val index = codec.dequeueOutputBuffer(info, 10_000)
+                val dequeueWaitMs = (System.nanoTime() - dequeueStartedNs) / 1_000_000.0
+                maxDequeueWaitMs = maxOf(maxDequeueWaitMs, dequeueWaitMs)
+                if (index == MediaCodec.INFO_TRY_AGAIN_LATER) dequeueTimeouts++
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val fmt = codec.outputFormat
@@ -355,12 +363,26 @@ class CaptureService : Service() {
                                         maxPtsGapUs = maxOf(maxPtsGapUs, info.presentationTimeUs - lastOutputPtsUs)
                                     lastOutputPtsUs = maxOf(lastOutputPtsUs, info.presentationTimeUs)
                                     val nowNs = System.nanoTime()
+                                    if (lastOutputAtNs != 0L)
+                                        maxOutputWallGapMs = maxOf(maxOutputWallGapMs, (nowNs - lastOutputAtNs) / 1_000_000.0)
+                                    lastOutputAtNs = nowNs
                                     if (nowNs - fpsWindowStartNs >= 5_000_000_000L) {
                                         telemetrySourceFps = fpsWindowFrames * 1_000_000_000.0 / (nowNs - fpsWindowStartNs)
                                         telemetryMaxPtsGapMs = maxPtsGapUs / 1000.0
+                                        telemetryDequeueTimeouts = dequeueTimeouts
+                                        telemetryMaxDequeueWaitMs = maxDequeueWaitMs
+                                        telemetryMaxOutputWallGapMs = maxOutputWallGapMs
+                                        Log.i(TAG, "Encoder window: fps=" + telemetrySourceFps +
+                                            ", ptsGapMs=" + telemetryMaxPtsGapMs +
+                                            ", wallGapMs=" + telemetryMaxOutputWallGapMs +
+                                            ", dequeueTimeouts=" + dequeueTimeouts +
+                                            ", maxWaitMs=" + maxDequeueWaitMs)
                                         fpsWindowStartNs = nowNs
                                         fpsWindowFrames = 0
                                         maxPtsGapUs = 0
+                                        maxOutputWallGapMs = 0.0
+                                        dequeueTimeouts = 0
+                                        maxDequeueWaitMs = 0.0
                                     }
                                     enqueueFrame(packet)
                                 }
