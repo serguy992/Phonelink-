@@ -183,16 +183,18 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             _packet->pts = presentationTimeUs;
             _packet->dts = presentationTimeUs;
 
+            var sendStarted = Stopwatch.GetTimestamp();
             var sendResult = ffmpeg.avcodec_send_packet(_codecContext, _packet);
-            ffmpeg.av_packet_unref(_packet);
 
             // FFmpeg may return EAGAIN when output from an earlier packet still needs
-            // draining. Drain first, then retry this packet once instead of dropping it.
+            // draining. Keep the packet referenced until the retry has completed.
             if (sendResult == AvErrorAgain)
             {
                 DrainAvailableFrames();
                 sendResult = ffmpeg.avcodec_send_packet(_codecContext, _packet);
             }
+            DiagnosticLog.Timing("h264_send_packet", Stopwatch.GetTimestamp() - sendStarted);
+            ffmpeg.av_packet_unref(_packet);
 
             if (sendResult < 0)
             {
