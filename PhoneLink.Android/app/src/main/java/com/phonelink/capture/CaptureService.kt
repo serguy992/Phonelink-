@@ -50,7 +50,7 @@ class CaptureService : Service() {
         const val ACTION_STATUS = "com.phonelink.capture.STATUS"
         const val EXTRA_STATUS = "status"
         private const val TAG = "PhoneLinkCapture"
-        private const val MAX_QUEUED_FRAMES = 8
+        private const val MAX_QUEUED_FRAMES = 6
         // Do not let a slow receiver display video that is already noticeably stale.
         private const val MAX_PACKET_AGE_NS = 250_000_000L
     }
@@ -141,6 +141,11 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, captureBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, captureFps)
+            // KEY_FRAME_RATE is a rate-control hint for surface input. On Android 10+
+            // also set the explicit encoder ceiling so 60 Hz display refreshes do not
+            // overwhelm a PC configured for 30 FPS.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, captureFps.toFloat())
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             if (Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
@@ -518,6 +523,7 @@ class CaptureService : Service() {
         val queueDepth: Int
         synchronized(queueLock) { queueDepth = packetQueue.size }
         val payload = org.json.JSONObject()
+            .put("targetFps", captureFps)
             .put("sourceFps", telemetrySourceFps)
             .put("maxPtsGapMs", telemetryMaxPtsGapMs)
             .put("sendQueueDepth", queueDepth)
