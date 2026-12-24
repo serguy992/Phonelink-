@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -19,8 +20,10 @@ public sealed class D3D11VideoRenderer : IDisposable
 {
     private const string ShaderSource = """
         Texture2D VideoFrame : register(t0);
+        Texture2DArray<float> LumaPlane : register(t1);
+        Texture2DArray<float2> ChromaPlane : register(t2);
         SamplerState VideoSampler : register(s0);
-        cbuffer ColorControls : register(b0) { float Saturation; float3 Padding; };
+        cbuffer ColorControls : register(b0) { float Saturation; float IsNv12; float FullRange; float Bt601; };
 
         struct VSOutput { float4 Position : SV_POSITION; float2 UV : TEXCOORD0; };
 
@@ -37,16 +40,37 @@ public sealed class D3D11VideoRenderer : IDisposable
 
         float4 PS(VSOutput input) : SV_TARGET
         {
-            float4 color = VideoFrame.Sample(VideoSampler, input.UV);
-            float luminance = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+            float3 rgb;
+            float alpha = 1.0;
+            if (IsNv12 < 0.5)
+            {
+                float4 color = VideoFrame.Sample(VideoSampler, input.UV);
+                rgb = color.rgb;
+                alpha = color.a;
+            }
+            else
+            {
+                float y = LumaPlane.Sample(VideoSampler, float3(input.UV, 0)).r;
+                float2 chroma = ChromaPlane.Sample(VideoSampler, float3(input.UV, 0)).rg;
+                float u = chroma.x - 0.5;
+                float v = chroma.y - 0.5;
+                if (FullRange < 0.5) y = (y - 0.0627451) * 1.164383;
+                if (Bt601 > 0.5)
+                    rgb = float3(y + 1.596027 * v, y - 0.391762 * u - 0.812968 * v, y + 2.017232 * u);
+                else
+                    rgb = float3(y + 1.792741 * v, y - 0.213249 * u - 0.532909 * v, y + 2.112402 * u);
+            }
+            float luminance = dot(rgb, float3(0.2126, 0.7152, 0.0722));
             float3 gray = float3(luminance, luminance, luminance);
-            return float4(saturate(lerp(gray, color.rgb, Saturation)), color.a);
+            return float4(saturate(lerp(gray, rgb, Saturation)), alpha);
         }
         """;
 
     private readonly object _gate = new();
     private ID3D11Device? _device;
     private ID3D11DeviceContext? _context;
+    private ID3D11Device3? _device3;
+    private readonly Dictionary<(IntPtr Texture, int Slice), (ID3D11ShaderResourceView1 Y, ID3D11ShaderResourceView1 UV)> _nv12Views = new();
     private IDXGISwapChain1? _swapChain;
     private ID3D11RenderTargetView? _backBufferView;
     private ID3D11VertexShader? _vertexShader;
@@ -64,6 +88,7 @@ public sealed class D3D11VideoRenderer : IDisposable
     private bool _disposed;
 
     public bool IsInitialized { get { lock (_gate) return _swapChain is not null; } }
+    public IntPtr SharedDecodeDevicePointer { get { lock (_gate) return _device3 is not null ? _device?.NativePointer ?? IntPtr.Zero : IntPtr.Zero; } }
 
     public void Initialize(IntPtr hwnd, int width, int height)
     {
@@ -75,13 +100,33 @@ public sealed class D3D11VideoRenderer : IDisposable
             _clientWidth = Math.Max(1, width);
             _clientHeight = Math.Max(1, height);
 
-            D3D11CreateDevice(
-                null,
-                DriverType.Hardware,
-                DeviceCreationFlags.BgraSupport,
-                [FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
-                out _device!,
-                out _context!).CheckError();
+            try
+            {
+                D3D11CreateDevice(
+                    null,
+                    DriverType.Hardware,
+                    DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
+                    [FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
+                    out _device!,
+                    out _context!).CheckError();
+                _device3 = _device.QueryInterface<ID3D11Device3>();
+            }
+            catch
+            {
+                _device3?.Dispose();
+                _device3 = null;
+                _device?.Dispose();
+                _context?.Dispose();
+                _device = null;
+                _context = null;
+                D3D11CreateDevice(
+                    null,
+                    DriverType.Hardware,
+                    DeviceCreationFlags.BgraSupport,
+                    [FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
+                    out _device!,
+                    out _context!).CheckError();
+            }
 
             using var factory = CreateDXGIFactory1<IDXGIFactory2>();
             var description = new SwapChainDescription1
@@ -161,8 +206,8 @@ public sealed class D3D11VideoRenderer : IDisposable
                 _context.UpdateSubresource(_frameTexture!, 0, null, (IntPtr)pixels, (uint)(width * 4), 0u);
             DiagnosticLog.Timing("d3d11_upload", Stopwatch.GetTimestamp() - uploadStarted);
 
-            var saturation = new ColorControls { Value = _saturation };
-            _context.UpdateSubresource(in saturation, _colorControls!, 0, 0, 0, null);
+            var controls = new ColorControls { Saturation = _saturation, IsNv12 = 0f, FullRange = 1f, Bt601 = 0f };
+            _context.UpdateSubresource(in controls, _colorControls!, 0, 0, 0, null);
 
             _context.OMSetRenderTargets(_backBufferView!);
             _context.ClearRenderTargetView(_backBufferView!, new Color4(0f, 0f, 0f, 1f));
@@ -173,13 +218,76 @@ public sealed class D3D11VideoRenderer : IDisposable
             _context.VSSetShader(_vertexShader);
             _context.PSSetShader(_pixelShader);
             _context.PSSetConstantBuffer(0, _colorControls);
-            _context.PSSetShaderResources(0, [_frameView!]);
+            _context.PSSetShaderResources(0, [_frameView, null, null]);
             _context.PSSetSamplers(0, [_sampler!]);
             var presentStarted = Stopwatch.GetTimestamp();
             _context.Draw(3, 0);
             _context.PSUnsetShaderResource(0);
             _swapChain.Present(0, PresentFlags.None);
             DiagnosticLog.Timing("d3d11_draw_present", Stopwatch.GetTimestamp() - presentStarted);
+        }
+    }
+
+    /// <summary>
+    /// Presents an NV12 D3D11VA surface directly from the decoder's shared D3D11 device.
+    /// No GPU-to-CPU readback, BGRA conversion, or CPU-to-GPU upload is performed.
+    /// The caller must keep the AVFrame alive for the duration of this call.
+    /// </summary>
+    public void PresentNv12(IntPtr texturePointer, int arraySlice, int width, int height, bool fullRange, bool bt601)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _swapChain is null || _device is null || _device3 is null || _context is null)
+                throw new InvalidOperationException("Общий D3D11 NV12 вывод недоступен.");
+            if (texturePointer == IntPtr.Zero || arraySlice < 0 || width < 2 || height < 2)
+                throw new ArgumentOutOfRangeException(nameof(texturePointer));
+
+            var key = (texturePointer, arraySlice);
+            if (!_nv12Views.TryGetValue(key, out var views))
+            {
+                Marshal.AddRef(texturePointer);
+                using var texture = new ID3D11Texture2D(texturePointer);
+                var yDescription = new ShaderResourceViewDescription1(
+                    ShaderResourceViewDimension.Texture2DArray, Format.R8_UNorm,
+                    0, 1, (uint)arraySlice, 1, planeSlice: 0);
+                var uvDescription = new ShaderResourceViewDescription1(
+                    ShaderResourceViewDimension.Texture2DArray, Format.R8G8_UNorm,
+                    0, 1, (uint)arraySlice, 1, planeSlice: 1);
+                var yView = _device3.CreateShaderResourceView1(texture, yDescription);
+                try
+                {
+                    var uvView = _device3.CreateShaderResourceView1(texture, uvDescription);
+                    views = (yView, uvView);
+                    _nv12Views.Add(key, views);
+                }
+                catch
+                {
+                    yView.Dispose();
+                    throw;
+                }
+            }
+
+            var controls = new ColorControls
+            {
+                Saturation = _saturation,
+                IsNv12 = 1f,
+                FullRange = fullRange ? 1f : 0f,
+                Bt601 = bt601 ? 1f : 0f
+            };
+            _context.UpdateSubresource(in controls, _colorControls!, 0, 0, 0, null);
+            _context.OMSetRenderTargets(_backBufferView!);
+            _context.ClearRenderTargetView(_backBufferView!, new Color4(0f, 0f, 0f, 1f));
+            _context.RSSetViewport(CalculateViewport(width, height));
+            _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+            _context.VSSetShader(_vertexShader);
+            _context.PSSetShader(_pixelShader);
+            _context.PSSetConstantBuffer(0, _colorControls);
+            _context.PSSetShaderResources(0, [null, views.Y, views.UV]);
+            _context.PSSetSamplers(0, [_sampler!]);
+            _context.Draw(3, 0);
+            _context.PSUnsetShaderResource(1);
+            _context.PSUnsetShaderResource(2);
+            _swapChain.Present(0, PresentFlags.None);
         }
     }
 
@@ -225,10 +333,10 @@ public sealed class D3D11VideoRenderer : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct ColorControls
     {
-        public float Value;
-        private float _padding0;
-        private float _padding1;
-        private float _padding2;
+        public float Saturation;
+        public float IsNv12;
+        public float FullRange;
+        public float Bt601;
     }
 
     private void ThrowIfDisposed()
@@ -244,6 +352,9 @@ public sealed class D3D11VideoRenderer : IDisposable
             _disposed = true;
             _frameView?.Dispose();
             _frameTexture?.Dispose();
+            foreach (var views in _nv12Views.Values) { views.Y.Dispose(); views.UV.Dispose(); }
+            _nv12Views.Clear();
+            _device3?.Dispose();
             _sampler?.Dispose();
             _colorControls?.Dispose();
             _pixelShader?.Dispose();
