@@ -35,9 +35,10 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt);
 
     public event Action<byte[], int, int>? FrameReady;
+    public event Action<IntPtr, int, int, int, bool, bool>? GpuFrameReady;
     public event Action<string>? StatusChanged;
 
-    public async Task StartAsync(string host, int port, CancellationToken cancellationToken = default)
+    public async Task StartAsync(string host, int port, IntPtr sharedD3dDevice, CancellationToken cancellationToken = default)
     {
         await StopAsync();
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -70,8 +71,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
             // Native libavcodec is loaded into this process. No ffmpeg.exe process or
             // redirected stdin/stdout pipes are created.
-            _decoder = new NativeH264Decoder(AppContext.BaseDirectory);
+            _decoder = new NativeH264Decoder(AppContext.BaseDirectory, sharedD3dDevice);
             _decoder.FrameReady += ForwardFrame;
+            _decoder.GpuFrameReady += ForwardGpuFrame;
             _decoder.StatusChanged += message => StatusChanged?.Invoke(message);
             lock (_decodeQueueLock)
             {
@@ -96,6 +98,24 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
     private void ForwardFrame(byte[] frame, int width, int height)
     {
+        RecordDecodedFrame(width, height);
+        var handler = FrameReady;
+        if (handler == null)
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+            return;
+        }
+        handler.Invoke(frame, width, height);
+    }
+
+    private void ForwardGpuFrame(IntPtr texture, int slice, int width, int height, bool fullRange, bool bt601)
+    {
+        RecordDecodedFrame(width, height);
+        GpuFrameReady?.Invoke(texture, slice, width, height, fullRange, bt601);
+    }
+
+    private void RecordDecodedFrame(int width, int height)
+    {
         var now = Environment.TickCount64;
         if (Interlocked.Read(ref _decodeFpsWindowStart) == 0) Interlocked.CompareExchange(ref _decodeFpsWindowStart, now, 0);
         Interlocked.Increment(ref _decodedFramesTotal);
@@ -108,13 +128,6 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             var duration = Math.Max(1, now - started);
             DiagnosticLog.Event("decoded_fps_window", new { durationMs = duration, decodedFrames = frames, decodedFps = frames * 1000.0 / duration, decodedFramesTotal = Interlocked.Read(ref _decodedFramesTotal), width, height });
         }
-        var handler = FrameReady;
-        if (handler == null)
-        {
-            ArrayPool<byte>.Shared.Return(frame);
-            return;
-        }
-        handler.Invoke(frame, width, height);
     }
 
     // Network reading is deliberately independent from H.264 decoding. A slow
