@@ -28,6 +28,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
     private readonly int[] _destinationLines = new int[4];
     private AVPixelFormat _hardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
     private bool _hardwareDecodeEnabled;
+    private IntPtr _directGpuDevice;
     private int _lastLoggedPixelFormat = int.MinValue;
     private long _hardwareFrames;
     private long _softwareFrames;
@@ -35,9 +36,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
     private bool _disposed;
 
     public event Action<byte[], int, int>? FrameReady;
+    public event Action<IntPtr, int, int, int, bool, bool>? GpuFrameReady;
     public event Action<string>? StatusChanged;
 
-    public NativeH264Decoder(string librariesPath)
+    public NativeH264Decoder(string librariesPath, IntPtr sharedD3dDevice = default)
     {
         if (!Directory.Exists(librariesPath))
             throw new DirectoryNotFoundException("Не найдена папка с библиотеками H.264: " + librariesPath);
@@ -63,16 +65,16 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         if (_packet == null || _frame == null || _transferFrame == null)
             throw new OutOfMemoryException("Не удалось выделить буферы H.264 декодера.");
 
-        OpenDecoder(codec, true);
+        OpenDecoder(codec, true, sharedD3dDevice);
     }
 
-    private void OpenDecoder(AVCodec* codec, bool preferHardware)
+    private void OpenDecoder(AVCodec* codec, bool preferHardware, IntPtr sharedD3dDevice)
     {
         _codecContext = ffmpeg.avcodec_alloc_context3(codec);
         if (_codecContext == null)
             throw new InvalidOperationException("Не удалось выделить контекст H.264 декодера.");
 
-        if (preferHardware && TryConfigureDxva2(codec))
+        if (preferHardware && TryConfigureDxva2(codec, sharedD3dDevice))
         {
             _codecContext->thread_count = 1;
             _codecContext->thread_type = 0;
@@ -81,6 +83,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         {
             ReleaseHardwareDevice();
             _hardwareDecodeEnabled = false;
+            _directGpuDevice = IntPtr.Zero;
             _hardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
             _codecContext->thread_count = Math.Clamp(Environment.ProcessorCount, 1, 2);
             _codecContext->thread_type = ffmpeg.FF_THREAD_SLICE;
@@ -102,6 +105,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
             FreeCodecContext();
             ReleaseHardwareDevice();
             _hardwareDecodeEnabled = false;
+            _directGpuDevice = IntPtr.Zero;
             _hardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
             _codecContext = ffmpeg.avcodec_alloc_context3(codec);
             if (_codecContext == null)
@@ -121,7 +125,7 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         throw new InvalidOperationException($"Не удалось открыть H.264 декодер (код {result}).");
     }
 
-    private bool TryConfigureDxva2(AVCodec* codec)
+    private bool TryConfigureDxva2(AVCodec* codec, IntPtr sharedD3dDevice)
     {
         for (var index = 0; ; index++)
         {
@@ -132,14 +136,46 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                 continue;
 
             AVBufferRef* device = null;
-            var result = ffmpeg.av_hwdevice_ctx_create(
-                &device, AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA, null, null, 0);
-            _hardwareDeviceContext = device;
-            if (result < 0 || _hardwareDeviceContext == null)
+            var result = -1;
+            var usingSharedDevice = false;
+
+            // Prefer the renderer's D3D11 device so decoded NV12 surfaces can be
+            // sampled directly by the presentation shader without a RAM round-trip.
+            if (sharedD3dDevice != IntPtr.Zero)
             {
-                ReleaseHardwareDevice();
+                device = ffmpeg.av_hwdevice_ctx_alloc(AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA);
+                if (device != null)
+                {
+                    var deviceContext = (AVHWDeviceContext*)device->data;
+                    var d3dContext = (AVD3D11VADeviceContext*)deviceContext->hwctx;
+                    d3dContext->device = (FFmpeg.AutoGen.Abstractions.ID3D11Device*)sharedD3dDevice;
+                    d3dContext->BindFlags = 0x8; // D3D11_BIND_SHADER_RESOURCE (NV12 plane SRVs).
+                    Marshal.AddRef(sharedD3dDevice);
+                    result = ffmpeg.av_hwdevice_ctx_init(device);
+                    usingSharedDevice = result >= 0;
+                    if (!usingSharedDevice)
+                    {
+                        DiagnosticLog.Event("d3d11_shared_device_init_failed", new { errorCode = result, error = GetFfmpegError(result) });
+                        ffmpeg.av_buffer_unref(&device);
+                        device = null;
+                    }
+                }
+            }
+
+            // Compatibility fallback: use FFmpeg's own D3D11 device and retain
+            // the established GPU-readback/BGRA path on unsupported adapters.
+            if (device == null || result < 0)
+                result = ffmpeg.av_hwdevice_ctx_create(
+                    &device, AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA, null, null, 0);
+
+            if (result < 0 || device == null)
+            {
+                if (device != null) ffmpeg.av_buffer_unref(&device);
                 continue;
             }
+
+            _hardwareDeviceContext = device;
+            _directGpuDevice = usingSharedDevice ? sharedD3dDevice : IntPtr.Zero;
 
             var deviceReference = ffmpeg.av_buffer_ref(_hardwareDeviceContext);
             if (deviceReference == null)
@@ -257,6 +293,26 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                             hardwareFrames = _hardwareFrames,
                             softwareFrames = _softwareFrames
                         });
+                    }
+
+                    var gpuHandler = GpuFrameReady;
+                    if (_directGpuDevice != IntPtr.Zero && gpuHandler != null)
+                    {
+                        try
+                        {
+                            var texture = (IntPtr)_frame->data[0];
+                            var slice = _frame->data[1] == null ? 0 : (int)(nint)_frame->data[1];
+                            var fullRange = (int)_frame->color_range == 2; // AVCOL_RANGE_JPEG
+                            var bt601 = (int)_frame->colorspace is 5 or 6; // BT470BG / SMPTE170M
+                            gpuHandler.Invoke(texture, slice, _frame->width, _frame->height, fullRange, bt601);
+                            continue;
+                        }
+                        catch (Exception ex)
+                        {
+                            DiagnosticLog.Event("d3d11_direct_present_failed", new { error = ex.ToString() });
+                            StatusChanged?.Invoke("D3D11: прямой вывод NV12 недоступен, включён совместимый вывод через RAM.");
+                            _directGpuDevice = IntPtr.Zero;
+                        }
                     }
 
                     ffmpeg.av_frame_unref(_transferFrame);
