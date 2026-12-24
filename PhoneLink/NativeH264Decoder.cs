@@ -185,6 +185,11 @@ public sealed unsafe class NativeH264Decoder : IDisposable
 
             _hardwareDeviceContext = device;
             _directGpuDevice = usingSharedDevice ? sharedD3dDevice : IntPtr.Zero;
+            DiagnosticLog.Event("d3d11_decode_device_selected", new
+            {
+                sharedWithRenderer = _directGpuDevice != IntPtr.Zero,
+                shaderResourceBindFlags = usingSharedDevice ? 0x8 : 0
+            });
 
             var deviceReference = ffmpeg.av_buffer_ref(_hardwareDeviceContext);
             if (deviceReference == null)
