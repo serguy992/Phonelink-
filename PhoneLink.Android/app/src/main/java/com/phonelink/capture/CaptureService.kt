@@ -81,6 +81,17 @@ class CaptureService : Service() {
     private var displayThread: HandlerThread? = null
     private var codecConfigVersion = 0
 
+    // Optional source-side telemetry is enabled only by a receiver that understands it.
+    @Volatile private var telemetryEnabled = false
+    @Volatile private var telemetrySourceFps = 0.0
+    @Volatile private var telemetryMaxPtsGapMs = 0.0
+    @Volatile private var telemetryQueueDepth = 0
+    @Volatile private var telemetryQueueHighWater = 0
+    @Volatile private var telemetryQueueDrops = 0L
+    @Volatile private var telemetryAvgWriteMs = 0.0
+    @Volatile private var telemetryMaxWriteMs = 0.0
+    @Volatile private var telemetryWriteSamples = 0L
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
         val notification = Notification.Builder(this, CHANNEL)
@@ -244,6 +255,10 @@ class CaptureService : Service() {
     /** Always drain MediaCodec independently of the network so a slow PC cannot stall capture. */
     private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
+        var fpsWindowStartNs = System.nanoTime()
+        var fpsWindowFrames = 0L
+        var lastOutputPtsUs = -1L
+        var maxPtsGapUs = 0L
         while (running.get() && !Thread.currentThread().isInterrupted) {
             try {
                 val index = codec.dequeueOutputBuffer(info, 10_000)
@@ -274,6 +289,18 @@ class CaptureService : Service() {
                                         if (codecConfig.isEmpty()) codecConfig.add(packet.bytes)
                                     }
                                 } else {
+                                    fpsWindowFrames++
+                                    if (lastOutputPtsUs >= 0 && info.presentationTimeUs > lastOutputPtsUs)
+                                        maxPtsGapUs = maxOf(maxPtsGapUs, info.presentationTimeUs - lastOutputPtsUs)
+                                    lastOutputPtsUs = maxOf(lastOutputPtsUs, info.presentationTimeUs)
+                                    val nowNs = System.nanoTime()
+                                    if (nowNs - fpsWindowStartNs >= 5_000_000_000L) {
+                                        telemetrySourceFps = fpsWindowFrames * 1_000_000_000.0 / (nowNs - fpsWindowStartNs)
+                                        telemetryMaxPtsGapMs = maxPtsGapUs / 1000.0
+                                        fpsWindowStartNs = nowNs
+                                        fpsWindowFrames = 0
+                                        maxPtsGapUs = 0
+                                    }
                                     enqueueFrame(packet)
                                 }
                             }
@@ -299,9 +326,13 @@ class CaptureService : Service() {
         var requestKeyFrame = false
         synchronized(queueLock) {
             val isKeyFrame = (packet.flags and 2) != 0
-            if (waitingForKeyFrame && !isKeyFrame) return
+            if (waitingForKeyFrame && !isKeyFrame) {
+                telemetryQueueDrops++
+                return
+            }
 
             if (packetQueue.size >= MAX_QUEUED_FRAMES) {
+                telemetryQueueDrops += packetQueue.size.toLong()
                 packetQueue.clear()
                 // If the packet that triggered the reset is itself an IDR, keep it.
                 // Dropping that keyframe and waiting for another one needlessly extends recovery.
@@ -311,6 +342,7 @@ class CaptureService : Service() {
                     queueLock.notifyAll()
                 } else {
                     waitingForKeyFrame = true
+                    telemetryQueueDrops++
                     requestKeyFrame = true
                 }
             } else {
@@ -318,6 +350,8 @@ class CaptureService : Service() {
                 packetQueue.addLast(packet)
                 queueLock.notifyAll()
             }
+            telemetryQueueDepth = packetQueue.size
+            telemetryQueueHighWater = maxOf(telemetryQueueHighWater, packetQueue.size)
         }
         if (requestKeyFrame) requestSyncFrame()
     }
@@ -381,6 +415,10 @@ class CaptureService : Service() {
         initialConfig.forEach { writePacket(output, 1, 0L, it) }
         requestSyncFrame()
         output.flush()
+        var nextTelemetryNs = System.nanoTime() + 5_000_000_000L
+        var writeTotalMs = 0.0
+        var writeMaxMs = 0.0
+        var writeSamples = 0L
 
         // The PC receiver can request an immediate IDR over the reverse TCP direction.
         // This avoids waiting up to the configured one-second GOP interval after a
@@ -400,6 +438,10 @@ class CaptureService : Service() {
                         command[2] == 0x4e.toByte() && command[3] == 0x52.toByte()) {
                         Log.i(TAG, "Получен запрос ключевого кадра от ПК")
                         requestSyncFrame()
+                    } else if (command[0] == 0x50.toByte() && command[1] == 0x4c.toByte() &&
+                        command[2] == 0x54.toByte() && command[3] == 0x4d.toByte()) {
+                        telemetryEnabled = true
+                        Log.i(TAG, "Диагностика источника включена по запросу ПК")
                     }
                 }
             } catch (e: Exception) {
@@ -426,21 +468,72 @@ class CaptureService : Service() {
                     }
                 }
             }
-            val next = packet ?: continue
+            val next = packet
+            if (next == null) {
+                val nowNs = System.nanoTime()
+                if (telemetryEnabled && nowNs >= nextTelemetryNs) {
+                    sendSourceTelemetry(output, writeTotalMs, writeMaxMs, writeSamples)
+                    writeTotalMs = 0.0
+                    writeMaxMs = 0.0
+                    writeSamples = 0
+                    nextTelemetryNs = nowNs + 5_000_000_000L
+                }
+                continue
+            }
 
             if (System.nanoTime() - next.queuedAtNs > MAX_PACKET_AGE_NS) {
                 synchronized(queueLock) {
+                    telemetryQueueDrops += packetQueue.size.toLong() + 1L
                     packetQueue.clear()
+                    telemetryQueueDepth = 0
                     waitingForKeyFrame = true
                 }
                 requestSyncFrame()
                 continue
             }
 
+            val writeStartedNs = System.nanoTime()
             changedConfig.forEach { writePacket(output, 1, 0L, it) }
             writePacket(output, next.flags, next.pts, next.bytes)
             output.flush()
+            val writeMs = (System.nanoTime() - writeStartedNs) / 1_000_000.0
+            writeTotalMs += writeMs
+            writeMaxMs = maxOf(writeMaxMs, writeMs)
+            writeSamples++
+            telemetryAvgWriteMs = writeTotalMs / writeSamples
+            telemetryMaxWriteMs = writeMaxMs
+
+            val nowNs = System.nanoTime()
+            if (telemetryEnabled && nowNs >= nextTelemetryNs) {
+                sendSourceTelemetry(output, writeTotalMs, writeMaxMs, writeSamples)
+                writeTotalMs = 0.0
+                writeMaxMs = 0.0
+                writeSamples = 0
+                nextTelemetryNs = nowNs + 5_000_000_000L
+            }
         }
+    }
+
+    private fun sendSourceTelemetry(output: DataOutputStream, writeTotalMs: Double, writeMaxMs: Double, writeSamples: Long) {
+        val queueDepth: Int
+        synchronized(queueLock) { queueDepth = packetQueue.size }
+        val payload = org.json.JSONObject()
+            .put("sourceFps", telemetrySourceFps)
+            .put("maxPtsGapMs", telemetryMaxPtsGapMs)
+            .put("sendQueueDepth", queueDepth)
+            .put("sendQueueHighWater", telemetryQueueHighWater)
+            .put("sendQueueDropsTotal", telemetryQueueDrops)
+            .put("socketWriteAvgMs", if (writeSamples > 0) writeTotalMs / writeSamples else 0.0)
+            .put("socketWriteMaxMs", writeMaxMs)
+            .put("socketWriteSamples", writeSamples)
+            .toString().toByteArray(Charsets.UTF_8)
+        writePacket(output, 4, 0L, payload)
+        output.flush()
+        telemetryQueueDepth = queueDepth
+        telemetryQueueHighWater = queueDepth
+        telemetryAvgWriteMs = if (writeSamples > 0) writeTotalMs / writeSamples else 0.0
+        telemetryMaxWriteMs = writeMaxMs
+        telemetryWriteSamples = writeSamples
     }
 
     private fun writePacket(out: DataOutputStream, flags: Int, pts: Long, bytes: ByteArray) {
