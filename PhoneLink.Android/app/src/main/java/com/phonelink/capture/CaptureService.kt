@@ -106,6 +106,8 @@ class CaptureService : Service() {
     @Volatile private var telemetryInteractive = true
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AndroidFileLog.initialize(this)
+        AndroidFileLog.i(TAG, "Capture service start requested; startId=$startId")
         createNotificationChannel()
         val notification = Notification.Builder(this, CHANNEL)
             .setContentTitle("PhoneLink")
@@ -127,7 +129,7 @@ class CaptureService : Service() {
             startCapture(resultCode, data, maxSize, fps, bitrate)
             sendStatus("Захват активен: ${maxSize}px, ${fps} FPS. Ожидаю подключение компьютера на порту 27183.")
         } catch (e: Exception) {
-            Log.e(TAG, "Не удалось запустить захват экрана", e)
+            AndroidFileLog.e(TAG, "Не удалось запустить захват экрана", e)
             sendStatus("ОШИБКА запуска захвата: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}")
             updateNotification("Ошибка запуска: ${e.message ?: e.javaClass.simpleName}")
             stopCaptureResources()
@@ -180,10 +182,10 @@ class CaptureService : Service() {
                 candidate.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 telemetryCodecName = info.name
                 telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && info.isHardwareAccelerated
-                Log.i(TAG, "Selected AVC encoder: " + info.name + ", hardware=" + telemetryCodecHardware)
+                AndroidFileLog.i(TAG, "Selected AVC encoder: " + info.name + ", hardware=" + telemetryCodecHardware)
                 return candidate
             } catch (e: Exception) {
-                Log.w(TAG, "Encoder " + info.name + " rejected; trying next", e)
+                AndroidFileLog.w(TAG, "Encoder " + info.name + " rejected; trying next", e)
                 try { candidate?.release() } catch (_: Exception) { }
             }
         }
@@ -194,10 +196,11 @@ class CaptureService : Service() {
             telemetryCodecHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
                     .firstOrNull { it.name == name }?.isHardwareAccelerated == true
-            Log.w(TAG, "Fallback AVC encoder: " + name + ", hardware=" + telemetryCodecHardware)
+            AndroidFileLog.w(TAG, "Fallback AVC encoder: " + name + ", hardware=" + telemetryCodecHardware)
         }
     }
     private fun startCapture(resultCode: Int, data: Intent, maxSize: Int, fps: Int, bitrate: Int) {
+        AndroidFileLog.i(TAG, "Starting capture: maxSize=$maxSize fps=$fps bitrate=$bitrate")
         captureMaxSize = maxSize
         captureFps = fps
         captureBitrate = bitrate
@@ -224,15 +227,15 @@ class CaptureService : Service() {
             object : VirtualDisplay.Callback() {
                 override fun onPaused() {
                     telemetryVirtualDisplayState = "paused"
-                    Log.w(TAG, "VirtualDisplay onPaused")
+                    AndroidFileLog.w(TAG, "VirtualDisplay onPaused")
                 }
                 override fun onResumed() {
                     telemetryVirtualDisplayState = "active"
-                    Log.i(TAG, "VirtualDisplay onResumed")
+                    AndroidFileLog.i(TAG, "VirtualDisplay onResumed")
                 }
                 override fun onStopped() {
                     telemetryVirtualDisplayState = "stopped"
-                    Log.e(TAG, "VirtualDisplay onStopped")
+                    AndroidFileLog.e(TAG, "VirtualDisplay onStopped")
                 }
             },
             Handler(Looper.getMainLooper())
@@ -240,7 +243,7 @@ class CaptureService : Service() {
         telemetryVirtualDisplayState = "active"
         telemetryVirtualDisplayId = display?.display?.displayId ?: -1
         telemetryVirtualDisplayRefreshRate = display?.display?.refreshRate?.toDouble() ?: 0.0
-        Log.i(TAG, "VirtualDisplay id=" + telemetryVirtualDisplayId +
+        AndroidFileLog.i(TAG, "VirtualDisplay id=" + telemetryVirtualDisplayId +
             ", refreshRate=" + telemetryVirtualDisplayRefreshRate +
             ", size=" + width + "x" + height)
         synchronized(queueLock) {
@@ -315,7 +318,7 @@ class CaptureService : Service() {
                 requestSyncFrame(nextEncoder)
                 sendStatus("Видеокодер перестроен: ${width}×${height}.")
             } catch (e: Exception) {
-                Log.e(TAG, "Не удалось перестроить видеокодер после поворота", e)
+                AndroidFileLog.e(TAG, "Не удалось перестроить видеокодер после поворота", e)
                 sendStatus("Ошибка смены ориентации видео: ${e.message ?: e.javaClass.simpleName}")
             }
         }
@@ -381,7 +384,7 @@ class CaptureService : Service() {
                                         telemetryDequeueTimeouts = dequeueTimeouts
                                         telemetryMaxDequeueWaitMs = maxDequeueWaitMs
                                         telemetryMaxOutputWallGapMs = maxOutputWallGapMs
-                                        Log.i(TAG, "Encoder window: fps=" + telemetrySourceFps +
+                                        AndroidFileLog.i(TAG, "Encoder window: fps=" + telemetrySourceFps +
                                             ", ptsGapMs=" + telemetryMaxPtsGapMs +
                                             ", wallGapMs=" + telemetryMaxOutputWallGapMs +
                                             ", dequeueTimeouts=" + dequeueTimeouts +
@@ -403,12 +406,12 @@ class CaptureService : Service() {
                 }
             } catch (e: IllegalStateException) {
                 if (running.get()) {
-                    Log.e(TAG, "Ошибка чтения MediaCodec", e)
+                    AndroidFileLog.e(TAG, "Ошибка чтения MediaCodec", e)
                     sendStatus("Ошибка чтения видеокодера: ${e.message}")
                 }
                 break
             } catch (e: Exception) {
-                if (running.get()) Log.e(TAG, "Ошибка потока кодека", e)
+                if (running.get()) AndroidFileLog.e(TAG, "Ошибка потока кодека", e)
                 break
             }
         }
@@ -453,7 +456,7 @@ class CaptureService : Service() {
             val params = Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
             codec?.setParameters(params)
         } catch (e: Exception) {
-            Log.w(TAG, "Не удалось запросить ключевой кадр", e)
+            AndroidFileLog.w(TAG, "Не удалось запросить ключевой кадр", e)
         }
     }
 
@@ -477,7 +480,7 @@ class CaptureService : Service() {
                     client.use { streamTo(it, captureWidth, captureHeight) }
                 } catch (e: Exception) {
                     if (running.get()) {
-                        Log.e(TAG, "Ошибка передачи видеопотока клиенту", e)
+                        AndroidFileLog.e(TAG, "Ошибка передачи видеопотока клиенту", e)
                         sendStatus("Ошибка передачи: ${e.message ?: e.javaClass.simpleName}")
                     }
                 } finally {
@@ -486,7 +489,7 @@ class CaptureService : Service() {
             }
         } catch (e: Exception) {
             if (running.get()) {
-                Log.e(TAG, "Не удалось открыть TCP-сервер на порту $PORT", e)
+                AndroidFileLog.e(TAG, "Не удалось открыть TCP-сервер на порту $PORT", e)
                 sendStatus("ОШИБКА TCP-сервера: ${e.message ?: e.javaClass.simpleName}")
                 updateNotification("Ошибка TCP-сервера")
             }
@@ -528,17 +531,17 @@ class CaptureService : Service() {
                     }
                     if (command[0] == 0x50.toByte() && command[1] == 0x4c.toByte() &&
                         command[2] == 0x4e.toByte() && command[3] == 0x52.toByte()) {
-                        Log.i(TAG, "Получен запрос ключевого кадра от ПК")
+                        AndroidFileLog.i(TAG, "Получен запрос ключевого кадра от ПК")
                         requestSyncFrame()
                     } else if (command[0] == 0x50.toByte() && command[1] == 0x4c.toByte() &&
                         command[2] == 0x54.toByte() && command[3] == 0x4d.toByte()) {
                         telemetryEnabled = true
-                        Log.i(TAG, "Диагностика источника включена по запросу ПК")
+                        AndroidFileLog.i(TAG, "Диагностика источника включена по запросу ПК")
                     }
                 }
             } catch (e: Exception) {
                 if (running.get() && !socket.isClosed)
-                    Log.w(TAG, "Канал команд видеоприёмника закрыт", e)
+                    AndroidFileLog.w(TAG, "Канал команд видеоприёмника закрыт", e)
             }
         }, "PhoneLink-VideoControl").apply { isDaemon = true; start() }
 
@@ -669,6 +672,7 @@ class CaptureService : Service() {
     }
 
     private fun stopCaptureResources() {
+        AndroidFileLog.i(TAG, "Stopping capture resources")
         running.set(false)
         try { displayListener?.let { displayManager?.unregisterDisplayListener(it) } } catch (_: Exception) { }
         displayListener = null
