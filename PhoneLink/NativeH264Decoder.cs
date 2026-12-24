@@ -97,6 +97,13 @@ public sealed unsafe class NativeH264Decoder : IDisposable
 
         _codecContext->flags |= ffmpeg.AV_CODEC_FLAG_LOW_DELAY;
         var result = ffmpeg.avcodec_open2(_codecContext, codec, null);
+        DiagnosticLog.Event("h264_decoder_open_result", new
+        {
+            result,
+            hardwareConfigured = _hardwareDecodeEnabled,
+            requestedHardwarePixelFormat = (int)_hardwarePixelFormat,
+            hasHardwareDeviceContext = _codecContext->hw_device_ctx != null
+        });
         if (result >= 0)
         {
             StatusChanged?.Invoke(_hardwareDecodeEnabled
