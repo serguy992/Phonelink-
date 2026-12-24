@@ -92,6 +92,7 @@ public sealed class D3D11VideoRenderer : IDisposable
 
     public void Initialize(IntPtr hwnd, int width, int height)
     {
+        lock (NativeH264Decoder.SharedD3DContextGate)
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -172,6 +173,7 @@ public sealed class D3D11VideoRenderer : IDisposable
 
     public void Resize(int width, int height)
     {
+        lock (NativeH264Decoder.SharedD3DContextGate)
         lock (_gate)
         {
             if (_disposed || _swapChain is null) return;
@@ -195,6 +197,7 @@ public sealed class D3D11VideoRenderer : IDisposable
 
     public unsafe void Present(byte[] bgra, int width, int height)
     {
+        lock (NativeH264Decoder.SharedD3DContextGate)
         lock (_gate)
         {
             if (_disposed || _swapChain is null || _device is null || _context is null) return;
@@ -235,6 +238,7 @@ public sealed class D3D11VideoRenderer : IDisposable
     /// </summary>
     public void PresentNv12(IntPtr texturePointer, int arraySlice, int width, int height, bool fullRange, bool bt601)
     {
+        lock (NativeH264Decoder.SharedD3DContextGate)
         lock (_gate)
         {
             if (_disposed || _swapChain is null || _device is null || _device3 is null || _context is null)
@@ -346,6 +350,7 @@ public sealed class D3D11VideoRenderer : IDisposable
 
     public void Dispose()
     {
+        lock (NativeH264Decoder.SharedD3DContextGate)
         lock (_gate)
         {
             if (_disposed) return;
