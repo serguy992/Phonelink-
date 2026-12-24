@@ -28,6 +28,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
     private readonly int[] _destinationLines = new int[4];
     private AVPixelFormat _hardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
     private bool _hardwareDecodeEnabled;
+    private int _lastLoggedPixelFormat = int.MinValue;
+    private long _hardwareFrames;
+    private long _softwareFrames;
+    private bool _softwareFallbackReported;
     private bool _disposed;
 
     public event Action<byte[], int, int>? FrameReady;
@@ -181,44 +185,122 @@ public sealed unsafe class NativeH264Decoder : IDisposable
 
             var sendResult = ffmpeg.avcodec_send_packet(_codecContext, _packet);
             ffmpeg.av_packet_unref(_packet);
+
+            // FFmpeg may return EAGAIN when output from an earlier packet still needs
+            // draining. Drain first, then retry this packet once instead of dropping it.
+            if (sendResult == AvErrorAgain)
+            {
+                DrainAvailableFrames();
+                sendResult = ffmpeg.avcodec_send_packet(_codecContext, _packet);
+            }
+
             if (sendResult < 0)
             {
                 var prefixLength = Math.Min(length, 24);
                 var prefix = Convert.ToHexString(encoded.AsSpan(0, prefixLength));
-                DiagnosticLog.Event("h264_packet_rejected", new { errorCode = sendResult, length, pts = presentationTimeUs, prefix });
-                StatusChanged?.Invoke($"H.264 пакет отклонён: код {sendResult}, длина {length} байт, PTS {presentationTimeUs}, начало {prefix}");
+                DiagnosticLog.Event("h264_packet_rejected", new
+                {
+                    errorCode = sendResult,
+                    error = GetFfmpegError(sendResult),
+                    length,
+                    pts = presentationTimeUs,
+                    prefix
+                });
+                StatusChanged?.Invoke($"H.264: пакет не принят ({sendResult}: {GetFfmpegError(sendResult)}).");
                 return;
             }
 
-            while (true)
+            DrainAvailableFrames();
+        }
+    }
+
+    private const int AvErrorAgain = -11;
+    private const int AvErrorEof = -541478725;
+
+    private static string GetFfmpegError(int errorCode)
+    {
+        byte* errorBuffer = stackalloc byte[256];
+        var result = ffmpeg.av_strerror(errorCode, errorBuffer, 256);
+        return result < 0 ? "FFmpeg error " + errorCode : Marshal.PtrToStringUTF8((IntPtr)errorBuffer) ?? ("FFmpeg error " + errorCode);
+    }
+
+    private void DrainAvailableFrames()
+    {
+        while (true)
+        {
+            var result = ffmpeg.avcodec_receive_frame(_codecContext, _frame);
+            if (result == AvErrorAgain || result == AvErrorEof)
+                return;
+            if (result < 0)
             {
-                var result = ffmpeg.avcodec_receive_frame(_codecContext, _frame);
-                if (result < 0) break;
-                try
+                DiagnosticLog.Event("h264_receive_error", new { errorCode = result, error = GetFfmpegError(result) });
+                StatusChanged?.Invoke($"H.264: ошибка получения кадра ({result}: {GetFfmpegError(result)}).");
+                return;
+            }
+
+            try
+            {
+                var actualFormat = _frame->format;
+                if (actualFormat == (int)_hardwarePixelFormat && _hardwareDecodeEnabled)
                 {
-                    if (_hardwareDecodeEnabled && _frame->format == (int)_hardwarePixelFormat)
+                    _hardwareFrames++;
+                    if (_lastLoggedPixelFormat != actualFormat)
                     {
-                        ffmpeg.av_frame_unref(_transferFrame);
-                        var readbackStarted = Stopwatch.GetTimestamp();
-                        var transferResult = ffmpeg.av_hwframe_transfer_data(_transferFrame, _frame, 0);
-                        DiagnosticLog.Timing("d3d11va_readback", Stopwatch.GetTimestamp() - readbackStarted);
-                        if (transferResult < 0)
+                        _lastLoggedPixelFormat = actualFormat;
+                        DiagnosticLog.Event("h264_pixel_format", new
                         {
-                            StatusChanged?.Invoke($"D3D11VA: ошибка передачи кадра для вывода (код {transferResult}).");
-                            continue;
-                        }
-                        PublishFrame(_transferFrame);
+                            format = actualFormat,
+                            hardwareFrame = true,
+                            hardwareDecodeConfigured = _hardwareDecodeEnabled,
+                            hardwareFrames = _hardwareFrames,
+                            softwareFrames = _softwareFrames
+                        });
                     }
-                    else
-                    {
-                        PublishFrame(_frame);
-                    }
-                }
-                finally
-                {
-                    ffmpeg.av_frame_unref(_frame);
+
                     ffmpeg.av_frame_unref(_transferFrame);
+                    var readbackStarted = Stopwatch.GetTimestamp();
+                    var transferResult = ffmpeg.av_hwframe_transfer_data(_transferFrame, _frame, 0);
+                    DiagnosticLog.Timing("d3d11va_readback", Stopwatch.GetTimestamp() - readbackStarted);
+                    if (transferResult < 0)
+                    {
+                        DiagnosticLog.Event("d3d11va_readback_error", new { errorCode = transferResult, error = GetFfmpegError(transferResult) });
+                        StatusChanged?.Invoke($"D3D11VA: ошибка чтения кадра ({transferResult}: {GetFfmpegError(transferResult)}).");
+                        continue;
+                    }
+                    PublishFrame(_transferFrame);
                 }
+                else
+                {
+                    _softwareFrames++;
+                    if (_lastLoggedPixelFormat != actualFormat)
+                    {
+                        _lastLoggedPixelFormat = actualFormat;
+                        DiagnosticLog.Event("h264_pixel_format", new
+                        {
+                            format = actualFormat,
+                            hardwareFrame = false,
+                            hardwareDecodeConfigured = _hardwareDecodeEnabled,
+                            hardwareFrames = _hardwareFrames,
+                            softwareFrames = _softwareFrames
+                        });
+                    }
+                    if (_hardwareDecodeEnabled && !_softwareFallbackReported)
+                    {
+                        _softwareFallbackReported = true;
+                        DiagnosticLog.Event("h264_hardware_format_fallback", new
+                        {
+                            requestedHardwarePixelFormat = (int)_hardwarePixelFormat,
+                            actualPixelFormat = actualFormat
+                        });
+                        StatusChanged?.Invoke("H.264: драйвер вернул программный формат кадра; фактическое декодирование не D3D11VA.");
+                    }
+                    PublishFrame(_frame);
+                }
+            }
+            finally
+            {
+                ffmpeg.av_frame_unref(_frame);
+                ffmpeg.av_frame_unref(_transferFrame);
             }
         }
     }
