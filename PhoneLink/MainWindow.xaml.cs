@@ -475,6 +475,14 @@ public MainWindow()
             _nativeReceiver = receiver;
             _nativeConnectCts = new CancellationTokenSource();
             var connectToken = _nativeConnectCts.Token;
+            var sharedDecodeDevice = await _videoWindow.WaitForSharedDecodeDeviceAsync(connectToken);
+            DiagnosticLog.Event("d3d11_shared_decode_device", new { available = sharedDecodeDevice != IntPtr.Zero });
+            receiver.GpuFrameReady += (texture, slice, width, height, fullRange, bt601) =>
+            {
+                var target = _videoWindow;
+                if (target != null)
+                    target.PresentGpuFrame(texture, slice, width, height, fullRange, bt601);
+            };
             receiver.FrameReady += (frame, width, height) =>
             {
                 var target = _videoWindow;
@@ -514,7 +522,7 @@ public MainWindow()
                 try
                 {
                     SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
-                    await receiver.StartAsync("127.0.0.1", 27183, connectToken);
+                    await receiver.StartAsync("127.0.0.1", 27183, sharedDecodeDevice, connectToken);
                     SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
                     SaveSettings();
                     return;
