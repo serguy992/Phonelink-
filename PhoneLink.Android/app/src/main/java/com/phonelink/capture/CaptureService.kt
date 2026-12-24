@@ -100,6 +100,8 @@ class CaptureService : Service() {
     @Volatile private var telemetryMaxOutputWallGapMs = 0.0
     @Volatile private var telemetryLastOutputAtNs = 0L
     @Volatile private var telemetryVirtualDisplayState = "starting"
+    @Volatile private var telemetryVirtualDisplayId = -1
+    @Volatile private var telemetryVirtualDisplayRefreshRate = 0.0
     @Volatile private var telemetryThermalStatus = -1
     @Volatile private var telemetryInteractive = true
 
@@ -236,6 +238,11 @@ class CaptureService : Service() {
             Handler(Looper.getMainLooper())
         )
         telemetryVirtualDisplayState = "active"
+        telemetryVirtualDisplayId = display?.display?.displayId ?: -1
+        telemetryVirtualDisplayRefreshRate = display?.display?.refreshRate?.toDouble() ?: 0.0
+        Log.i(TAG, "VirtualDisplay id=" + telemetryVirtualDisplayId +
+            ", refreshRate=" + telemetryVirtualDisplayRefreshRate +
+            ", size=" + width + "x" + height)
         synchronized(queueLock) {
             packetQueue.clear()
             codecConfig.clear()
@@ -620,6 +627,8 @@ class CaptureService : Service() {
             .put("maxOutputWallGapMs", telemetryMaxOutputWallGapMs)
             .put("lastOutputAgeMs", lastOutputAgeMs)
             .put("displayRefreshRate", refreshRate)
+            .put("virtualDisplayId", telemetryVirtualDisplayId)
+            .put("virtualDisplayRefreshRate", telemetryVirtualDisplayRefreshRate)
             .put("virtualDisplayState", telemetryVirtualDisplayState)
             .put("deviceInteractive", telemetryInteractive)
             .put("thermalStatus", telemetryThermalStatus)

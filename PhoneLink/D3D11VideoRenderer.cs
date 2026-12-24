@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
@@ -155,8 +156,10 @@ public sealed class D3D11VideoRenderer : IDisposable
             if (width < 2 || height < 2 || bgra.Length < checked(width * height * 4)) return;
             EnsureFrameTexture(width, height);
 
+            var uploadStarted = Stopwatch.GetTimestamp();
             fixed (byte* pixels = bgra)
                 _context.UpdateSubresource(_frameTexture!, 0, null, (IntPtr)pixels, (uint)(width * 4), 0u);
+            DiagnosticLog.Timing("d3d11_upload", Stopwatch.GetTimestamp() - uploadStarted);
 
             var saturation = new ColorControls { Value = _saturation };
             _context.UpdateSubresource(in saturation, _colorControls!, 0, 0, 0, null);
@@ -172,9 +175,11 @@ public sealed class D3D11VideoRenderer : IDisposable
             _context.PSSetConstantBuffer(0, _colorControls);
             _context.PSSetShaderResources(0, [_frameView!]);
             _context.PSSetSamplers(0, [_sampler!]);
+            var presentStarted = Stopwatch.GetTimestamp();
             _context.Draw(3, 0);
             _context.PSUnsetShaderResource(0);
             _swapChain.Present(0, PresentFlags.None);
+            DiagnosticLog.Timing("d3d11_draw_present", Stopwatch.GetTimestamp() - presentStarted);
         }
     }
 
