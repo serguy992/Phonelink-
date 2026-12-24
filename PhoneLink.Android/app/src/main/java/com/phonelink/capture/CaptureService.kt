@@ -217,8 +217,24 @@ class CaptureService : Service() {
         encoder = initialEncoder
         display = projection!!.createVirtualDisplay(
             "PhoneLink", width, height, metrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface,
+            object : VirtualDisplay.Callback() {
+                override fun onPaused() {
+                    telemetryVirtualDisplayState = "paused"
+                    Log.w(TAG, "VirtualDisplay onPaused")
+                }
+                override fun onResumed() {
+                    telemetryVirtualDisplayState = "active"
+                    Log.i(TAG, "VirtualDisplay onResumed")
+                }
+                override fun onStopped() {
+                    telemetryVirtualDisplayState = "stopped"
+                    Log.e(TAG, "VirtualDisplay onStopped")
+                }
+            },
+            Handler(Looper.getMainLooper())
         )
+        telemetryVirtualDisplayState = "active"
         synchronized(queueLock) {
             packetQueue.clear()
             codecConfig.clear()
