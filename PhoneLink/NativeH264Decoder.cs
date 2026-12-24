@@ -11,6 +11,11 @@ namespace PhoneLink.Video;
 public sealed unsafe class NativeH264Decoder : IDisposable
 {
     private static readonly object LoaderGate = new();
+    public static object SharedD3DContextGate { get; } = new();
+    private static readonly AVD3D11VADeviceContext_lock SharedD3DLockCallback =
+        _ => System.Threading.Monitor.Enter(SharedD3DContextGate);
+    private static readonly AVD3D11VADeviceContext_unlock SharedD3DUnlockCallback =
+        _ => System.Threading.Monitor.Exit(SharedD3DContextGate);
     private static bool _bindingsInitialized;
     private static AVPixelFormat _requestedHardwarePixelFormat = AVPixelFormat.AV_PIX_FMT_NONE;
     private static readonly AVCodecContext_get_format HardwareFormatSelector = SelectHardwareFormat;
@@ -150,6 +155,10 @@ public sealed unsafe class NativeH264Decoder : IDisposable
                     var d3dContext = (AVD3D11VADeviceContext*)deviceContext->hwctx;
                     d3dContext->device = (FFmpeg.AutoGen.Abstractions.ID3D11Device*)sharedD3dDevice;
                     d3dContext->BindFlags = 0x8; // D3D11_BIND_SHADER_RESOURCE (NV12 plane SRVs).
+                    // FFmpeg and the presenter share one immediate context. Use the same
+                    // recursive monitor for FFmpeg's D3D11 calls and our draw/resize calls.
+                    d3dContext->lock.Pointer = Marshal.GetFunctionPointerForDelegate(SharedD3DLockCallback);
+                    d3dContext->unlock.Pointer = Marshal.GetFunctionPointerForDelegate(SharedD3DUnlockCallback);
                     Marshal.AddRef(sharedD3dDevice);
                     result = ffmpeg.av_hwdevice_ctx_init(device);
                     usingSharedDevice = result >= 0;
