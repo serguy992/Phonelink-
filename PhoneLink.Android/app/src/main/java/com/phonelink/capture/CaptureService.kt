@@ -93,6 +93,14 @@ class CaptureService : Service() {
     @Volatile private var telemetryAvgWriteMs = 0.0
     @Volatile private var telemetryMaxWriteMs = 0.0
     @Volatile private var telemetryWriteSamples = 0L
+    @Volatile private var telemetryCodecName = "unknown"
+    @Volatile private var telemetryCodecHardware = false
+    @Volatile private var telemetryDequeueTimeouts = 0L
+    @Volatile private var telemetryMaxDequeueWaitMs = 0.0
+    @Volatile private var telemetryMaxOutputWallGapMs = 0.0
+    @Volatile private var telemetryVirtualDisplayState = "starting"
+    @Volatile private var telemetryThermalStatus = -1
+    @Volatile private var telemetryInteractive = true
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createNotificationChannel()
