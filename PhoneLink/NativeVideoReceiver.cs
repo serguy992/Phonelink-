@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Net.Sockets;
 using PhoneLink.Video;
 
@@ -63,6 +64,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             _height = await ReadInt32Async(stream, headerTimeout.Token);
             if (version != 1 || _width is < 2 or > 8192 || _height is < 2 or > 8192)
                 throw new InvalidDataException($"Некорректный заголовок видеопотока: версия {version}, {_width}x{_height}.");
+
+            // Opt in to Android source telemetry. Older Android builds simply ignore this command.
+            await stream.WriteAsync(new byte[] { 0x50, 0x4c, 0x54, 0x4d }, _stop.Token);
 
             // Native libavcodec is loaded into this process. No ffmpeg.exe process or
             // redirected stdin/stdout pipes are created.
@@ -147,6 +151,17 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 {
                     await ReadExactlyAsync(stream, payload, length, token);
                     var receivedAt = Environment.TickCount64;
+                    if ((flags & 4) != 0)
+                    {
+                        DiagnosticLog.Event("android_source_telemetry", new
+                        {
+                            receivedAtMs = receivedAt,
+                            metrics = Encoding.UTF8.GetString(payload, 0, length)
+                        });
+                        ArrayPool<byte>.Shared.Return(payload);
+                        payload = null!;
+                        continue;
+                    }
                     if (lastPacketAt != 0) maxInterPacketMs = Math.Max(maxInterPacketMs, receivedAt - lastPacketAt);
                     lastPacketAt = receivedAt;
                     receivedPackets++;
