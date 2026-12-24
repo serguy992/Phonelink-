@@ -54,7 +54,7 @@ public sealed class D3D11VideoRenderer : IDisposable
                 float2 chroma = ChromaPlane.Sample(VideoSampler, float3(input.UV, 0)).rg;
                 float u = chroma.x - 0.5;
                 float v = chroma.y - 0.5;
-                if (FullRange < 0.5) y = (y - 0.0627451) * 1.164383;
+                if (FullRange < 0.5) { y = (y - 0.0627451) * 1.164383; u *= 1.138393; v *= 1.138393; }
                 if (Bt601 > 0.5)
                     rgb = float3(y + 1.596027 * v, y - 0.391762 * u - 0.812968 * v, y + 2.017232 * u);
                 else
