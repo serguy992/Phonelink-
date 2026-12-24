@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 using FFmpeg.AutoGen.Abstractions;
 using FFmpeg.AutoGen.Bindings.DynamicallyLoaded;
 
@@ -136,6 +137,13 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         {
             var config = ffmpeg.avcodec_get_hw_config(codec, index);
             if (config == null) break;
+            DiagnosticLog.Event("h264_hw_config_candidate", new
+            {
+                index,
+                methods = (int)config->methods,
+                deviceType = (int)config->device_type,
+                pixelFormat = (int)config->pix_fmt
+            });
             if ((((AvCodecHwConfigMethod)config->methods & (AvCodecHwConfigMethod)1) == 0) ||
                 config->device_type != AVHWDeviceType.AV_HWDEVICE_TYPE_D3D11VA)
                 continue;
@@ -210,13 +218,29 @@ public sealed unsafe class NativeH264Decoder : IDisposable
 
     private static AVPixelFormat SelectHardwareFormat(AVCodecContext* context, AVPixelFormat* formats)
     {
-        for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
-            if (*format == _requestedHardwarePixelFormat) return *format;
-
-        // FFmpeg lists its preferred software format last; use it if D3D11VA is rejected.
+        var offered = new List<int>();
         var selected = AVPixelFormat.AV_PIX_FMT_NONE;
         for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
-            selected = *format;
+        {
+            offered.Add((int)*format);
+            if (*format == _requestedHardwarePixelFormat)
+                selected = *format;
+        }
+
+        // Do not silently hide why FFmpeg omitted/rejected the requested hardware format.
+        if (selected == AVPixelFormat.AV_PIX_FMT_NONE)
+        {
+            selected = offered.Count > 0
+                ? (AVPixelFormat)offered[offered.Count - 1]
+                : AVPixelFormat.AV_PIX_FMT_NONE;
+        }
+        DiagnosticLog.Event("h264_get_format_negotiation", new
+        {
+            requestedHardwarePixelFormat = (int)_requestedHardwarePixelFormat,
+            offeredFormats = string.Join(",", offered),
+            selectedFormat = (int)selected,
+            hardwareFormatOffered = offered.Contains((int)_requestedHardwarePixelFormat)
+        });
         return selected;
     }
 
