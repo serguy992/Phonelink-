@@ -18,6 +18,7 @@ public partial class NativeVideoWindow : Window
 {
     private readonly object _frameLock = new();
     private readonly D3D11VideoRenderer _d3dRenderer = new();
+    private readonly TaskCompletionSource<IntPtr> _sharedDecodeDeviceReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly WinFormsPanel _d3dPanel = new() { Dock = WinFormsDockStyle.Fill, BackColor = System.Drawing.Color.Black };
     private volatile bool _d3dReady;
     private readonly object _renderLock = new();
@@ -41,6 +42,9 @@ public partial class NativeVideoWindow : Window
     private double _restoreWidth = 900;
     private double _restoreHeight = 650;
     public event Action<string, int, int>? ScreenPointer;
+
+    public Task<IntPtr> WaitForSharedDecodeDeviceAsync(CancellationToken cancellationToken) =>
+        _sharedDecodeDeviceReady.Task.WaitAsync(cancellationToken);
 
     public int SaturationPercent
     {
@@ -84,6 +88,7 @@ public partial class NativeVideoWindow : Window
             _d3dRenderer.Initialize(_d3dPanel.Handle, _d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
             _d3dRenderer.SetSaturation(SaturationPercent);
             _d3dReady = true;
+            _sharedDecodeDeviceReady.TrySetResult(_d3dRenderer.SharedDecodeDevicePointer);
             VideoImage.Visibility = Visibility.Collapsed;
             EmptyLabel.Visibility = Visibility.Collapsed;
             VideoHost.Visibility = Visibility.Visible;
@@ -91,11 +96,21 @@ public partial class NativeVideoWindow : Window
         catch (Exception ex)
         {
             _d3dReady = false;
+            _sharedDecodeDeviceReady.TrySetResult(IntPtr.Zero);
             VideoHost.Visibility = Visibility.Collapsed;
             VideoImage.Visibility = Visibility.Visible;
             EmptyLabel.Visibility = Visibility.Visible;
             EmptyLabel.Text = "Direct3D 11 недоступен. Используется совместимый вывод: " + ex.Message;
         }
+    }
+
+    // The D3D device is created on the window thread before the receiver starts.
+    // The decoder receives this pointer and creates its FFmpeg D3D11VA context on
+    // the same device, enabling direct NV12 texture presentation.
+    public void PresentGpuFrame(IntPtr texture, int slice, int width, int height, bool fullRange, bool bt601)
+    {
+        if (!_d3dReady || _closed) return;
+        _d3dRenderer.PresentNv12(texture, slice, width, height, fullRange, bt601);
     }
 
     // Landscape capture is treated as the phone's immersive/game layout.
@@ -397,6 +412,7 @@ public partial class NativeVideoWindow : Window
         VideoImage.Source = null;
         _bitmap = null;
         _d3dReady = false;
+        _sharedDecodeDeviceReady.TrySetResult(IntPtr.Zero);
         _d3dRenderer.Dispose();
         VideoHost.Child = null;
         base.OnClosed(e);
