@@ -27,6 +27,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private const int MaxQueuedPackets = 12;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
+    private long _decodedFramesTotal;
+    private long _decodeFpsWindowStart;
+    private long _decodeFramesInWindow;
 
     private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt);
 
@@ -89,6 +92,18 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
     private void ForwardFrame(byte[] frame, int width, int height)
     {
+        var now = Environment.TickCount64;
+        if (Interlocked.Read(ref _decodeFpsWindowStart) == 0) Interlocked.CompareExchange(ref _decodeFpsWindowStart, now, 0);
+        Interlocked.Increment(ref _decodedFramesTotal);
+        Interlocked.Increment(ref _decodeFramesInWindow);
+        var elapsed = now - Interlocked.Read(ref _decodeFpsWindowStart);
+        if (elapsed >= 5000)
+        {
+            var frames = Interlocked.Exchange(ref _decodeFramesInWindow, 0);
+            var started = Interlocked.Exchange(ref _decodeFpsWindowStart, now);
+            var duration = Math.Max(1, now - started);
+            DiagnosticLog.Event("decoded_fps_window", new { durationMs = duration, decodedFrames = frames, decodedFps = frames * 1000.0 / duration, decodedFramesTotal = Interlocked.Read(ref _decodedFramesTotal), width, height });
+        }
         var handler = FrameReady;
         if (handler == null)
         {
@@ -108,6 +123,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             var header = new byte[16];
             long windowStart = Environment.TickCount64, receivedPackets = 0, receivedBytes = 0;
             long lastPacketAt = 0, maxInterPacketMs = 0;
+            long firstPtsUs = -1, lastPtsUs = -1, sourceFramesWithPts = 0, maxPtsGapUs = 0;
             while (!token.IsCancellationRequested)
             {
                 try { await ReadExactlyAsync(stream, header, token); }
@@ -135,10 +151,21 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                     lastPacketAt = receivedAt;
                     receivedPackets++;
                     receivedBytes += length;
+                    if ((flags & 1) == 0 && pts >= 0)
+                    {
+                        if (firstPtsUs < 0) firstPtsUs = pts;
+                        if (lastPtsUs >= 0 && pts > lastPtsUs) maxPtsGapUs = Math.Max(maxPtsGapUs, pts - lastPtsUs);
+                        if (pts > lastPtsUs) sourceFramesWithPts++;
+                        lastPtsUs = Math.Max(lastPtsUs, pts);
+                    }
                     if (receivedAt - windowStart >= 5000)
                     {
+                        var ptsSpanUs = firstPtsUs >= 0 && lastPtsUs > firstPtsUs ? lastPtsUs - firstPtsUs : 0;
+                        var sourceFps = ptsSpanUs > 0 ? Math.Max(0, sourceFramesWithPts - 1) * 1_000_000.0 / ptsSpanUs : 0;
                         DiagnosticLog.Event("transport_window", new { durationMs = receivedAt - windowStart, packets = receivedPackets, payloadBytes = receivedBytes, averageMbps = receivedBytes * 8.0 / Math.Max(1, receivedAt - windowStart) / 1000.0, maxInterPacketGapMs = maxInterPacketMs });
+                        DiagnosticLog.Event("source_fps_window", new { durationMs = receivedAt - windowStart, encodedFramesWithPts = sourceFramesWithPts, ptsSpanMs = ptsSpanUs / 1000.0, sourceFps, maxPtsGapMs = maxPtsGapUs / 1000.0, note = "FPS calculated from encoded H.264 presentation timestamps received from Android; excludes codec-config packets." });
                         windowStart = receivedAt; receivedPackets = 0; receivedBytes = 0; maxInterPacketMs = 0;
+                        firstPtsUs = -1; lastPtsUs = -1; sourceFramesWithPts = 0; maxPtsGapUs = 0;
                     }
                     EnqueueEncodedPacket(flags, pts, payload, length);
                     payload = null!;
