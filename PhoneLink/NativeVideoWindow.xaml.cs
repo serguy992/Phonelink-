@@ -208,6 +208,7 @@ public partial class NativeVideoWindow : Window
             DiagnosticLog.Event("scrcpy_window_reparented", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
             return true;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             DiagnosticLog.Event("scrcpy_window_attach_error", new { error = ex.ToString() });
