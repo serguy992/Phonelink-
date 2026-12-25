@@ -108,13 +108,10 @@ public partial class NativeVideoWindow : Window
         {
             if (!_d3dPanel.IsHandleCreated) _ = _d3dPanel.Handle;
             _externalClientHwnd = hwnd;
-            SetParent(hwnd, _d3dPanel.Handle);
-            var style = GetWindowLongPtr(hwnd, -16).ToInt64();
-            style = (style & ~0x80000000L & ~0x00C00000L & ~0x00040000L) | 0x40000000L | 0x10000000L;
-            SetWindowLongPtr(hwnd, -16, new IntPtr(style));
-            ResizeExternalWindow();
             ShowWindow(hwnd, 5);
 
+            // Create the WGC capture item while scrcpy is still a top-level window.
+            // Windows Graphics Capture is more reliable with a top-level HWND.
             // The original scrcpy child remains responsible for USB/Wi-Fi, decoding,
             // audio and Android control. WGC samples its composed BGRA surface and a
             // sibling D3D11 swap-chain window applies the saturation shader.
@@ -170,6 +167,14 @@ public partial class NativeVideoWindow : Window
                 // capture is unavailable on this Windows/driver combination.
                 return true;
             }
+            SetParent(hwnd, _d3dPanel.Handle);
+            var style = GetWindowLongPtr(hwnd, -16).ToInt64();
+            style = (style & ~0x80000000L & ~0x00C00000L & ~0x00040000L) | 0x40000000L | 0x10000000L;
+            SetWindowLongPtr(hwnd, -16, new IntPtr(style));
+            ResizeExternalWindow();
+            ShowWindow(hwnd, 5);
+            _captureOverlayPanel?.BringToFront();
+            DiagnosticLog.Event("scrcpy_window_reparented", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
             return true;
         }
         catch (Exception ex)
