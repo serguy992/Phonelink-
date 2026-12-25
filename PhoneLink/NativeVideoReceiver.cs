@@ -203,6 +203,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _queueHighWater = 0;
                 _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
+                _flushDecoderBeforeNextPacket = true;
             }
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
             _receiveTask = ReceivePacketsAsync(stream, _stop.Token);
