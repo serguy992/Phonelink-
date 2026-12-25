@@ -220,6 +220,21 @@ public sealed unsafe class NativeH264Decoder : IDisposable
         return selected;
     }
 
+    /// <summary>
+    /// Drops reference frames and delayed output after a transport/GOP reset.
+    /// The receiver prepends the latest SPS/PPS to the next IDR before decoding.
+    /// </summary>
+    public void FlushBuffers()
+    {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+            ffmpeg.avcodec_flush_buffers(_codecContext);
+            ffmpeg.av_frame_unref(_frame);
+            ffmpeg.av_frame_unref(_transferFrame);
+        }
+    }
+
     public void DecodePacket(byte[] encoded, int length, long presentationTimeUs)
     {
         lock (_gate)

@@ -84,6 +84,8 @@ public sealed class D3D11VideoRenderer : IDisposable
     private int _clientHeight;
     private int _frameWidth;
     private int _frameHeight;
+    private int _nv12FrameWidth;
+    private int _nv12FrameHeight;
     private float _saturation = 1f;
     private bool _disposed;
 
@@ -245,6 +247,23 @@ public sealed class D3D11VideoRenderer : IDisposable
                 throw new InvalidOperationException("Общий D3D11 NV12 вывод недоступен.");
             if (texturePointer == IntPtr.Zero || arraySlice < 0 || width < 2 || height < 2)
                 throw new ArgumentOutOfRangeException(nameof(texturePointer));
+
+            // D3D11VA may recreate its surface pool when the phone rotates.
+            // Never reuse SRVs cached for the previous frame dimensions.
+            if (_nv12FrameWidth != width || _nv12FrameHeight != height)
+            {
+                _context.PSUnsetShaderResource(1);
+                _context.PSUnsetShaderResource(2);
+                foreach (var cached in _nv12Views.Values)
+                {
+                    cached.Y.Dispose();
+                    cached.UV.Dispose();
+                }
+                _nv12Views.Clear();
+                _nv12FrameWidth = width;
+                _nv12FrameHeight = height;
+                DiagnosticLog.Event("d3d11_nv12_surface_size_changed", new { width, height });
+            }
 
             var key = (texturePointer, arraySlice);
             if (!_nv12Views.TryGetValue(key, out var views))

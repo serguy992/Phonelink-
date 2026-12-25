@@ -25,15 +25,17 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
     private readonly List<byte[]> _codecConfigParts = new();
     private bool _awaitingKeyFrame = true;
+    private bool _flushDecoderBeforeNextPacket = true;
     private bool _scrcpyMode;
-    private const int MaxQueuedPackets = 6;
+    // Allow short decoder warm-up / scheduling spikes without immediately dropping a GOP.
+    private const int MaxQueuedPackets = 12;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
     private long _decodedFramesTotal;
     private long _decodeFpsWindowStart;
     private long _decodeFramesInWindow;
 
-    private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt);
+    private sealed record EncodedPacket(int Flags, long Pts, byte[] Buffer, int Length, long EnqueuedAt, bool FlushBeforeDecode);
 
     public event Action<byte[], int, int>? FrameReady;
     public event Action<IntPtr, int, int, int, bool, bool>? GpuFrameReady;
@@ -82,6 +84,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _queueHighWater = 0;
                 _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
+                _flushDecoderBeforeNextPacket = true;
             }
 
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
@@ -111,8 +114,28 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 {
                     _width = packet.Width;
                     _height = packet.Height;
-                    DiagnosticLog.Event("scrcpy_video_session_changed", new { width = _width, height = _height });
-                    StatusChanged?.Invoke($"scrcpy: размер изображения {_width}×{_height}.");
+                    int queuedBeforeResize;
+                    lock (_decodeQueueLock)
+                    {
+                        queuedBeforeResize = _decodeQueue.Count;
+                        if (queuedBeforeResize > 0)
+                        {
+                            _queueResets++;
+                            _discardedPackets += queuedBeforeResize;
+                        }
+                        ClearDecodeQueue();
+                        _codecConfigParts.Clear();
+                        _awaitingKeyFrame = true;
+                        _flushDecoderBeforeNextPacket = true;
+                    }
+                    DiagnosticLog.Event("scrcpy_video_session_changed", new
+                    {
+                        width = _width, height = _height,
+                        queuedPacketsDiscarded = queuedBeforeResize,
+                        decoderFlushPending = true,
+                        waitingForKeyFrame = true
+                    });
+                    StatusChanged?.Invoke($"scrcpy: смена ориентации/размера {_width}×{_height}, ожидание нового ключевого кадра.");
                 }
                 else if (packet.Data is { Length: > 0 } data)
                 {
@@ -180,6 +203,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 _queueHighWater = 0;
                 _codecConfigParts.Clear();
                 _awaitingKeyFrame = true;
+                _flushDecoderBeforeNextPacket = true;
             }
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
             _receiveTask = ReceivePacketsAsync(stream, _stop.Token);
@@ -317,6 +341,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         var requestKeyFrame = false;
         var discardPacket = false;
         var signalDecoder = false;
+        var flushBeforeDecode = false;
 
         lock (_decodeQueueLock)
         {
@@ -353,6 +378,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 });
                 ClearDecodeQueue();
                 _awaitingKeyFrame = true;
+                _flushDecoderBeforeNextPacket = true;
                 requestKeyFrame = !isKeyFrame;
             }
 
@@ -386,11 +412,13 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                         length = combinedLength;
                     }
                     _awaitingKeyFrame = false;
-                    DiagnosticLog.Event("keyframe_recovery", new { pts, length });
+                    flushBeforeDecode = _flushDecoderBeforeNextPacket;
+                    _flushDecoderBeforeNextPacket = false;
+                    DiagnosticLog.Event("keyframe_recovery", new { pts, length, decoderFlushBeforeDecode = flushBeforeDecode });
                 }
 
                 signalDecoder = _decodeQueue.Count == 0;
-                _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp()));
+                _decodeQueue.Enqueue(new EncodedPacket(flags, pts, payload, length, System.Diagnostics.Stopwatch.GetTimestamp(), flushBeforeDecode));
                 _queueHighWater = Math.Max(_queueHighWater, _decodeQueue.Count);
             }
         }
@@ -457,6 +485,15 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                         queueWaitTicks += queueWait;
                         maxQueueWaitTicks = Math.Max(maxQueueWaitTicks, queueWait);
                         var started = dequeuedAt;
+                        if (packet.FlushBeforeDecode)
+                        {
+                            decoder.FlushBuffers();
+                            DiagnosticLog.Event("h264_decoder_flushed_for_recovery", new
+                            {
+                                pts = packet.Pts,
+                                packetLength = packet.Length
+                            });
+                        }
                         decoder.DecodePacket(packet.Buffer, packet.Length, packet.Pts);
                         var decodeDuration = System.Diagnostics.Stopwatch.GetTimestamp() - started;
                         decodeTicks += decodeDuration;
