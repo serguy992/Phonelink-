@@ -2,7 +2,6 @@ package com.phonelink.capture
 
 import android.content.Context
 import android.net.Uri
-import android.os.Process
 import android.util.Log
 import java.io.BufferedReader
 import java.io.File
@@ -27,7 +26,7 @@ object AndroidFileLog {
             if (initialized) return
             logFile = File(context.applicationContext.filesDir, FILE_NAME)
             initialized = true
-            write("INFO", TAG, "=== Logger started; app=${context.packageName}; sdk=${android.os.Build.VERSION.SDK_INT}; device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}; pid=${Process.myPid()} ===", null)
+            write("INFO", TAG, "=== Logger started; app=${context.packageName}; sdk=${android.os.Build.VERSION.SDK_INT}; device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}; pid=${android.os.Process.myPid()} ===", null)
 
             val previous = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, error ->
