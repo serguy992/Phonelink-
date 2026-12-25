@@ -28,7 +28,7 @@ internal sealed class PointerTransport : IAsyncDisposable
             if (closed) return;
             if (action == "MOVE" && queue.Last?.Value.action == "MOVE")
             {
-                queue.Last.Value = (action, x, y);
+                queue.Last.Value = (action, x, y, null);
                 return;
             }
             queue.AddLast((action, x, y, null));
@@ -70,7 +70,7 @@ internal sealed class PointerTransport : IAsyncDisposable
             while (true)
             {
                 await signal.WaitAsync(stop.Token);
-                (string action, int x, int y) item;
+                (string action, int x, int y, string? keyCode) item;
                 lock (gate)
                 {
                     if (queue.First == null) continue;
