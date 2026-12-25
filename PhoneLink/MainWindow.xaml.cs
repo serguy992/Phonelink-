@@ -485,7 +485,10 @@ public MainWindow()
             if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
                 throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
-            SetConnectionStatus("scrcpy управляет видео, мышью и клавиатурой. Цветовой GPU-фильтр ещё подключается; сохранённое значение насыщенности пока не применяется к окну scrcpy.");
+            if (_videoWindow.SaturationFilterActive)
+                SetConnectionStatus("scrcpy управляет трансляцией и Android. GPU-фильтр насыщенности активен.");
+            else
+                SetConnectionStatus("Трансляция scrcpy запущена, но GPU-фильтр насыщенности недоступен на этом ПК. Видео продолжает работать без фильтра.");
             DiagnosticLog.Event("scrcpy_client_embedded", new { serial, maxSize, fps, bitrate, window = clientWindow.ToInt64() });
             SaveSettings();
         }
