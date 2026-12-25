@@ -312,8 +312,7 @@ public partial class NativeVideoWindow : Window
     private static string? MapVirtualKeyToAndroid(int key)
     {
         if (key >= 0x41 && key <= 0x5A) return "KEYCODE_" + (char)key;
-        if (key >= 0x31 && key <= 0x39) return "KEYCODE_" + (key - 0x30 + 7);
-        if (key == 0x30) return "KEYCODE_7";
+        if (key >= 0x30 && key <= 0x39) return "KEYCODE_" + (char)key;
         if (key >= 0x70 && key <= 0x7B) return "KEYCODE_F" + (key - 0x70 + 1);
         return key switch
         {
