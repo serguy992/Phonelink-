@@ -81,6 +81,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-server-v5.2' -OutFile 'PhoneLink/scrcpy-server.jar'
+          $serverHash = (Get-FileHash 'PhoneLink/scrcpy-server.jar' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($serverHash -ne '24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56') { throw "scrcpy server SHA256 mismatch: $serverHash" }
           Rename-Item 'publish/app-debug.apk' 'PhoneLink.Capture.apk'
           Invoke-WebRequest 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip' -OutFile platform-tools.zip
           Expand-Archive platform-tools.zip -DestinationPath platform-tools-unpacked

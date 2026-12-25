@@ -25,6 +25,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
     private readonly List<byte[]> _codecConfigParts = new();
     private bool _awaitingKeyFrame = true;
+    private bool _scrcpyMode;
     private const int MaxQueuedPackets = 6;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
@@ -37,6 +38,102 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     public event Action<byte[], int, int>? FrameReady;
     public event Action<IntPtr, int, int, int, bool, bool>? GpuFrameReady;
     public event Action<string>? StatusChanged;
+
+    public async Task StartScrcpyAsync(string host, int port, IntPtr sharedD3dDevice, CancellationToken cancellationToken = default)
+    {
+        await StopAsync();
+        _scrcpyMode = true;
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            _client = new TcpClient { NoDelay = true, ReceiveBufferSize = 512 * 1024 };
+            await _client.ConnectAsync(host, port, _stop.Token);
+            var stream = _client.GetStream();
+            using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            headerTimeout.CancelAfter(TimeSpan.FromSeconds(8));
+
+            // scrcpy sends a zero dummy byte first, then device metadata, codec id and session metadata.
+            var dummy = new byte[1];
+            await ReadExactlyAsync(stream, dummy, headerTimeout.Token);
+            if (dummy[0] != 0)
+                throw new InvalidDataException($"Неожиданный стартовый байт scrcpy: 0x{dummy[0]:X2}.");
+
+            var reader = new ScrcpyVideoPacketReader(stream);
+            var deviceName = await reader.ReadDeviceMetadataAsync(headerTimeout.Token);
+            var codecId = await reader.ReadCodecIdAsync(headerTimeout.Token);
+            if (codecId != 0x68323634)
+                throw new InvalidDataException($"scrcpy передал неподдерживаемый видеокодек: 0x{codecId.GetValueOrDefault():X8}; ожидается H.264.");
+
+            var session = await reader.ReadPacketAsync(headerTimeout.Token);
+            if (session == null || !session.IsSession)
+                throw new InvalidDataException("scrcpy не передал метаданные видеосессии.");
+            _width = session.Width;
+            _height = session.Height;
+
+            _decoder = new NativeH264Decoder(AppContext.BaseDirectory, sharedD3dDevice);
+            _decoder.FrameReady += ForwardFrame;
+            _decoder.GpuFrameReady += ForwardGpuFrame;
+            _decoder.StatusChanged += message => StatusChanged?.Invoke(message);
+            lock (_decodeQueueLock)
+            {
+                ClearDecodeQueue();
+                _queueResets = 0;
+                _discardedPackets = 0;
+                _queueHighWater = 0;
+                _codecConfigParts.Clear();
+                _awaitingKeyFrame = true;
+            }
+
+            _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
+            _receiveTask = ReceiveScrcpyPacketsAsync(reader, _stop.Token);
+            DiagnosticLog.Event("scrcpy_receiver_connected", new
+            {
+                deviceName, codecId = $"0x{codecId.GetValueOrDefault():X8}",
+                width = _width, height = _height, tcpNoDelay = true
+            });
+            StatusChanged?.Invoke($"scrcpy подключён: {deviceName}, {_width}×{_height}, H.264.");
+        }
+        catch
+        {
+            await StopAsync();
+            throw;
+        }
+    }
+
+    private async Task ReceiveScrcpyPacketsAsync(ScrcpyVideoPacketReader reader, CancellationToken token)
+    {
+        try
+        {
+            var packet = await reader.ReadPacketAsync(token);
+            while (!token.IsCancellationRequested && packet != null)
+            {
+                if (packet.IsSession)
+                {
+                    _width = packet.Width;
+                    _height = packet.Height;
+                    DiagnosticLog.Event("scrcpy_video_session_changed", new { width = _width, height = _height });
+                    StatusChanged?.Invoke($"scrcpy: размер изображения {_width}×{_height}.");
+                }
+                else if (packet.Data is { Length: > 0 } data)
+                {
+                    int flags = (packet.IsCodecConfig ? 1 : 0) | (packet.IsKeyFrame ? 2 : 0);
+                    var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+                    Buffer.BlockCopy(data, 0, rented, 0, data.Length);
+                    EnqueueEncodedPacket(flags, packet.PresentationTimeUs, rented, data.Length);
+                }
+                packet = await reader.ReadPacketAsync(token);
+            }
+            if (!token.IsCancellationRequested)
+                StatusChanged?.Invoke("Поток scrcpy завершился.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Event("scrcpy_transport_error", new { error = ex.ToString() });
+            if (!token.IsCancellationRequested)
+                StatusChanged?.Invoke("Ошибка приёма scrcpy: " + ex.Message);
+        }
+    }
 
     public async Task StartAsync(string host, int port, IntPtr sharedD3dDevice, CancellationToken cancellationToken = default)
     {
@@ -308,6 +405,8 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
     private async Task RequestKeyFrameAsync()
     {
+        // The legacy PLNR command belongs to the PhoneLink companion protocol; scrcpy uses its own control channel.
+        if (_scrcpyMode) return;
         await _controlWriteLock.WaitAsync();
         try
         {
@@ -445,6 +544,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     {
         var stop = _stop;
         _stop = null;
+        _scrcpyMode = false;
         stop?.Cancel();
 
         try { _client?.Close(); } catch { }
