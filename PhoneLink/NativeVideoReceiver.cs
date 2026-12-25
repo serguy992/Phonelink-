@@ -544,6 +544,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     {
         var stop = _stop;
         _stop = null;
+        _scrcpyMode = false;
         stop?.Cancel();
 
         try { _client?.Close(); } catch { }
