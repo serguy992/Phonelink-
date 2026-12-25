@@ -16,6 +16,7 @@ public partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "PhoneLink", "settings.json");
     private NativeVideoReceiver? _nativeReceiver;
+    private ScrcpyServerController? _scrcpyServer;
     private NativeVideoWindow? _videoWindow;
     private PointerTransport? _pointer;
     private CancellationTokenSource? _nativeConnectCts;
@@ -53,7 +54,7 @@ public MainWindow()
     }
 
     private string AdbPath => Path.Combine(_baseDir, "platform-tools", "adb.exe");
-    private string CaptureApkPath => Path.Combine(_baseDir, "PhoneLink.Capture.apk");
+    private string ScrcpyServerPath => Path.Combine(_baseDir, "scrcpy-server.jar");
 
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
 
@@ -402,62 +403,47 @@ public MainWindow()
     {
         if (_nativeReceiver != null)
         {
-            SetConnectionStatus( "Собственный видеоприёмник уже запущен.");
+            SetConnectionStatus("Видеоприёмник уже запущен.");
             return;
         }
         if (DeviceBox.SelectedItem is not string serial)
         {
-            SetConnectionStatus( "Сначала подключите телефон и нажмите «Обновить».");
+            SetConnectionStatus("Сначала подключите телефон и нажмите «Обновить».");
             _ = RefreshDevicesAsync();
             return;
         }
-        if (!File.Exists(CaptureApkPath))
+        if (!File.Exists(ScrcpyServerPath))
         {
-            SetConnectionStatus( "Не найден PhoneLink.Capture.apk. Нужна сборка установщика с Android-компаньоном.");
+            SetConnectionStatus("Не найден scrcpy-server.jar. Переустановите PhoneLink или установите сборку с сервером scrcpy.");
             return;
         }
+        if (!int.TryParse(MaxSizeBox.Text.Trim(), out var maxSize) || maxSize < 480 || maxSize > 4096 ||
+            !int.TryParse(FpsBox.Text.Trim(), out var fps) || fps < 5 || fps > 120 ||
+            string.IsNullOrWhiteSpace(BitrateBox.Text))
+        {
+            SetConnectionStatus("Проверьте параметры качества: разрешение, FPS и битрейт.");
+            return;
+        }
+
+        var bitrateText = BitrateBox.Text.Trim().ToUpperInvariant();
+        var bitrateMultiplier = bitrateText.EndsWith("M") ? 1_000_000L :
+            bitrateText.EndsWith("K") ? 1_000L : 1L;
+        var bitrateNumber = bitrateText.TrimEnd('M', 'K');
+        var maxBitrateUnits = 50_000_000L / bitrateMultiplier;
+        var bitrate = long.TryParse(bitrateNumber, out var parsedBitrate)
+            ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
+            : 4_000_000;
+
         try
         {
-            DiagnosticLog.Start(WifiModeRadio.IsChecked == true ? "Wi-Fi" : "USB", new { maxSize = MaxSizeBox.Text, fps = FpsBox.Text, bitrate = BitrateBox.Text, audio = AudioCheck.IsChecked == true });
-            DiagnosticLog.Event("connection_start");
-            SetConnectionStatus( "Подготавливаем собственное подключение PhoneLink…");
-            try { await RunAdbControlAsync("-s", serial, "forward", "--remove", "tcp:27183"); } catch { }
-            await RunAdbControlAsync("-s", serial, "forward", "tcp:27183", "tcp:27183");
-            string install;
-            try
-            {
-                install = await RunAdbControlAsync("-s", serial, "install", "-r", CaptureApkPath);
-            }
-            catch (Exception ex) when (ex.Message.Contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", StringComparison.OrdinalIgnoreCase))
-            {
-                SetConnectionStatus("Обнаружена старая версия PhoneLink Capture с другой подписью. Удаляем конфликтующую версию…");
-                // Android cannot update an APK signed with a different certificate.
-                // The companion app has no user-created content; reinstall it cleanly.
-                await RunAdbControlAsync("-s", serial, "uninstall", "com.phonelink.capture");
-                SetConnectionStatus("Старая версия удалена. Устанавливаем новый PhoneLink Capture…");
-                install = await RunAdbControlAsync("-s", serial, "install", CaptureApkPath);
-            }
-            if (install.Contains("Failure", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException(install);
+            DiagnosticLog.Start(WifiModeRadio.IsChecked == true ? "Wi-Fi" : "USB",
+                new { engine = "scrcpy-server", scrcpyVersion = ScrcpyServerController.Version,
+                    maxSize, fps, bitrate, saturation = SaturationSlider.Value });
+            DiagnosticLog.Event("connection_start", new { engine = "scrcpy-server" });
+            SetConnectionStatus("Запускаем scrcpy на телефоне…");
 
-            var maxSize = int.TryParse(MaxSizeBox.Text.Trim(), out var parsedMaxSize)
-                ? Math.Clamp(parsedMaxSize, 480, 2400) : 1280;
-            var fps = int.TryParse(FpsBox.Text.Trim(), out var parsedFps)
-                ? Math.Clamp(parsedFps, 15, 60) : 30;
-            var bitrateText = BitrateBox.Text.Trim().ToUpperInvariant();
-            var bitrateMultiplier = bitrateText.EndsWith("M") ? 1_000_000L :
-                bitrateText.EndsWith("K") ? 1_000L : 1L;
-            var bitrateNumber = bitrateText.TrimEnd('M', 'K');
-            var maxBitrateUnits = 20_000_000L / bitrateMultiplier;
-            var bitrate = long.TryParse(bitrateNumber, out var parsedBitrate)
-                ? (int)(Math.Clamp(parsedBitrate, 1L, maxBitrateUnits) * bitrateMultiplier)
-                : 4_000_000;
-
-            await RunAdbControlAsync("-s", serial, "shell", "am", "start", "-n",
-                "com.phonelink.capture/.MainActivity",
-                "--ei", "maxSize", maxSize.ToString(),
-                "--ei", "fps", fps.ToString(),
-                "--ei", "bitrate", bitrate.ToString());
+            _scrcpyServer = new ScrcpyServerController(AdbPath, ScrcpyServerPath);
+            await _scrcpyServer.StartAsync(serial, maxSize, fps, bitrate);
 
             _videoWindow = new NativeVideoWindow
             {
@@ -477,6 +463,7 @@ public MainWindow()
             var connectToken = _nativeConnectCts.Token;
             var sharedDecodeDevice = await _videoWindow.WaitForSharedDecodeDeviceAsync(connectToken);
             DiagnosticLog.Event("d3d11_shared_decode_device", new { available = sharedDecodeDevice != IntPtr.Zero });
+
             receiver.GpuFrameReady += (texture, slice, width, height, fullRange, bt601) =>
             {
                 var target = _videoWindow;
@@ -499,8 +486,7 @@ public MainWindow()
                         {
                             frames = 120,
                             averagePresentCallMs = Math.Round(elapsedTicks * 1000.0 / Stopwatch.Frequency / 120, 3),
-                            width,
-                            height
+                            width, height
                         });
                     }
                 }
@@ -512,8 +498,8 @@ public MainWindow()
                 Dispatcher.BeginInvoke(() => SetConnectionStatus(message));
             };
 
-            SetConnectionStatus( "На телефоне нажмите «Разрешить передачу экрана» и подтвердите системный запрос Android.");
-            var deadline = DateTime.UtcNow.AddSeconds(90);
+            SetConnectionStatus("Подключаем встроенный видеопоток scrcpy…");
+            var deadline = DateTime.UtcNow.AddSeconds(45);
             Exception? lastError = null;
             var attempt = 0;
             while (DateTime.UtcNow < deadline && !connectToken.IsCancellationRequested)
@@ -521,9 +507,9 @@ public MainWindow()
                 attempt++;
                 try
                 {
-                    SetConnectionStatus( $"Подключаемся к видеосерверу телефона… попытка {attempt}.");
-                    await receiver.StartAsync("127.0.0.1", 27183, sharedDecodeDevice, connectToken);
-                    SetConnectionStatus( "Собственный видеоприёмник PhoneLink подключён.");
+                    SetConnectionStatus($"Подключаемся к scrcpy… попытка {attempt}.");
+                    await receiver.StartScrcpyAsync("127.0.0.1", 27183, sharedDecodeDevice, connectToken);
+                    SetConnectionStatus("scrcpy подключён. Изображение выводится через PhoneLink; насыщенность регулируется ползунком.");
                     SaveSettings();
                     return;
                 }
@@ -531,23 +517,23 @@ public MainWindow()
                 catch (Exception ex)
                 {
                     lastError = ex;
-                    SetConnectionStatus( $"Нет видеопотока (попытка {attempt}): {ex.Message}");
-                    await Task.Delay(1000, connectToken);
+                    SetConnectionStatus($"Ожидаем видеопоток scrcpy (попытка {attempt}): {ex.Message}");
+                    await Task.Delay(500, connectToken);
                 }
             }
 
             if (connectToken.IsCancellationRequested) return;
-            throw new TimeoutException("Не удалось получить видеопоток за 90 секунд. Убедитесь, что на телефоне разрешён захват экрана. " + lastError?.Message);
+            throw new TimeoutException("Не удалось получить видеопоток scrcpy за 45 секунд. " + lastError?.Message);
         }
         catch (OperationCanceledException)
         {
-            SetConnectionStatus( "Трансляция остановлена.");
+            SetConnectionStatus("Трансляция остановлена.");
         }
         catch (Exception ex)
         {
             DiagnosticLog.Event("connection_exception", new { error = ex.ToString() });
             await StopStreamAsync();
-            SetConnectionStatus( "Не удалось запустить собственный видеоприёмник: " + ex.Message);
+            SetConnectionStatus("Не удалось запустить scrcpy: " + ex.Message);
         }
     }
 
@@ -605,6 +591,11 @@ public MainWindow()
                 await receiver.DisposeAsync();
             }
             connectCts?.Dispose();
+            var scrcpyServer = _scrcpyServer;
+            _scrcpyServer = null;
+            if (scrcpyServer != null)
+                await scrcpyServer.StopAsync();
+
 
             var pointer = _pointer;
             _pointer = null;
