@@ -45,7 +45,7 @@ public sealed class ScrcpyServerController : IAsyncDisposable
             "video_codec=h264", "video_bit_rate=" + videoBitRate,
             "max_size=" + maxSize, "max_fps=" + maxFps,
             "send_dummy_byte=true", "send_device_meta=true",
-            "send_stream_meta=true", "send_frame_meta=true", "tunnel_forward=false"
+            "send_stream_meta=true", "send_frame_meta=true", "tunnel_forward=true"
         })
             startInfo.ArgumentList.Add(arg);
 
