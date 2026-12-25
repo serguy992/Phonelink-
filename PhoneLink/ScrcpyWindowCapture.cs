@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using Windows.Graphics;
 using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
@@ -56,22 +57,41 @@ public sealed class ScrcpyWindowCapture : IDisposable
         if (_disposed || Interlocked.Exchange(ref _processing, 1) != 0) return;
         try
         {
-            using var frame = sender.TryGetNextFrame();
+            Direct3D11CaptureFrame? frame = sender.TryGetNextFrame();
             if (frame == null) return;
-            var size = frame.ContentSize;
-            if (size.Width <= 0 || size.Height <= 0) return;
-            using var surface = frame.Surface;
-            var access = surface.As<IDirect3DDxgiInterfaceAccess>();
-            var iid = Texture2DIid;
-            var texture = access.GetInterface(ref iid);
-            try { _present(texture, size.Width, size.Height); }
-            finally { Marshal.Release(texture); }
 
-            if (size.Width != _width || size.Height != _height)
+            // If the GPU was briefly busy, discard stale capture frames and render
+            // the newest one so the filter does not build an extra latency queue.
+            while (true)
             {
-                _width = size.Width;
-                _height = size.Height;
-                sender.Recreate(_device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+                var newer = sender.TryGetNextFrame();
+                if (newer == null) break;
+                frame.Dispose();
+                frame = newer;
+            }
+
+            using (frame)
+            {
+                var size = frame.ContentSize;
+                if (size.Width <= 0 || size.Height <= 0) return;
+                using var surface = frame.Surface;
+                var access = surface.As<IDirect3DDxgiInterfaceAccess>();
+                var iid = Texture2DIid;
+                var texture = access.GetInterface(ref iid);
+                var presentStarted = Stopwatch.GetTimestamp();
+                try { _present(texture, size.Width, size.Height); }
+                finally
+                {
+                    Marshal.Release(texture);
+                    DiagnosticLog.Timing("scrcpy_wgc_gpu_filter", Stopwatch.GetTimestamp() - presentStarted);
+                }
+
+                if (size.Width != _width || size.Height != _height)
+                {
+                    _width = size.Width;
+                    _height = size.Height;
+                    sender.Recreate(_device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
+                }
             }
         }
         catch (ObjectDisposedException) { }
