@@ -1,5 +1,6 @@
 using System.IO;
 using System.Buffers.Binary;
+using System.Buffers;
 
 namespace PhoneLink.Video;
 
@@ -85,14 +86,22 @@ public sealed class ScrcpyVideoPacketReader
         if (payloadLength == 0 || payloadLength > MaxPacketLength)
             throw new InvalidDataException($"Invalid video packet length: {payloadLength}.");
 
-        byte[] payload = new byte[payloadLength];
-        await ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
+        byte[] payload = ArrayPool<byte>.Shared.Rent(checked((int)payloadLength));
+        try
+        {
+            await ReadExactlyAsync(payload.AsMemory(0, checked((int)payloadLength)), cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+            throw;
+        }
 
         bool isConfig = (ptsAndFlags & ConfigFlag) != 0;
         bool isKeyFrame = (ptsAndFlags & KeyFrameFlag) != 0;
         long ptsUs = isConfig ? -1 : (long)(ptsAndFlags & ~(SessionFlag | ConfigFlag | KeyFrameFlag));
 
-        return ScrcpyVideoPacket.Frame(payload, ptsUs, isConfig, isKeyFrame);
+        return ScrcpyVideoPacket.Frame(payload, checked((int)payloadLength), ptsUs, isConfig, isKeyFrame);
     }
 
     private async ValueTask ReadExactlyAsync(Memory<byte> buffer, CancellationToken cancellationToken)
@@ -113,13 +122,15 @@ public sealed record ScrcpyVideoPacket(
     int Width,
     int Height,
     byte[]? Data,
+    int PayloadLength,
     long PresentationTimeUs,
     bool IsCodecConfig,
     bool IsKeyFrame)
 {
     public static ScrcpyVideoPacket Session(int width, int height) =>
-        new(true, width, height, null, 0, false, false);
+        new(true, width, height, null, 0, 0, false, false);
 
-    public static ScrcpyVideoPacket Frame(byte[] data, long ptsUs, bool isConfig, bool isKeyFrame) =>
-        new(false, 0, 0, data, ptsUs, isConfig, isKeyFrame);
+    /// <summary>The caller owns the pooled payload and must return it after enqueue/processing.</summary>
+    public static ScrcpyVideoPacket Frame(byte[] data, int payloadLength, long ptsUs, bool isConfig, bool isKeyFrame) =>
+        new(false, 0, 0, data, payloadLength, ptsUs, isConfig, isKeyFrame);
 }
