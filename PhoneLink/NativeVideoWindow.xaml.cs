@@ -118,41 +118,58 @@ public partial class NativeVideoWindow : Window
             // The original scrcpy child remains responsible for USB/Wi-Fi, decoding,
             // audio and Android control. WGC samples its composed BGRA surface and a
             // sibling D3D11 swap-chain window applies the saturation shader.
-            _captureOverlayPanel = new WinFormsPanel
+            try
             {
-                Dock = WinFormsDockStyle.Fill,
-                BackColor = System.Drawing.Color.Black,
-                TabStop = false
-            };
-            _d3dPanel.Controls.Add(_captureOverlayPanel);
-            _captureOverlayPanel.BringToFront();
-            _captureOverlayPanel.HandleCreated += (_, _) => { };
-            _captureOverlayPanel.Resize += (_, _) =>
+                _captureOverlayPanel = new WinFormsPanel
+                {
+                    Dock = WinFormsDockStyle.Fill,
+                    BackColor = System.Drawing.Color.Black,
+                    TabStop = false
+                };
+                _d3dPanel.Controls.Add(_captureOverlayPanel);
+                _captureOverlayPanel.BringToFront();
+                _captureOverlayPanel.HandleCreated += (_, _) => { };
+                _captureOverlayPanel.Resize += (_, _) =>
+                {
+                    if (_d3dReady)
+                        _d3dRenderer.Resize(Math.Max(1, _captureOverlayPanel.ClientSize.Width), Math.Max(1, _captureOverlayPanel.ClientSize.Height));
+                };
+                _captureOverlayPanel.MouseDown += CaptureOverlay_MouseDown;
+                _captureOverlayPanel.MouseUp += CaptureOverlay_MouseUp;
+                _captureOverlayPanel.MouseMove += CaptureOverlay_MouseMove;
+                _captureOverlayPanel.MouseWheel += CaptureOverlay_MouseWheel;
+                _ = _captureOverlayPanel.Handle;
+    
+                _d3dRenderer.Initialize(_captureOverlayPanel.Handle,
+                    Math.Max(1, _captureOverlayPanel.ClientSize.Width),
+                    Math.Max(1, _captureOverlayPanel.ClientSize.Height));
+                _d3dRenderer.SetSaturation(SaturationPercent);
+                _d3dReady = true;
+                var captureDevice = _d3dRenderer.CreateWinRtCaptureDevice();
+                _scrcpyCapture = new ScrcpyWindowCapture(hwnd, captureDevice,
+                    (texture, width, height) => _d3dRenderer.PresentCapturedBgraTexture(texture, width, height));
+    
+                DiagnosticLog.Event("scrcpy_window_attached", new
+                {
+                    hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64(),
+                    saturationCapture = true, captureWidth = _captureOverlayPanel.ClientSize.Width,
+                    captureHeight = _captureOverlayPanel.ClientSize.Height
+                });
+    
+            }
+            catch (Exception captureError)
             {
-                if (_d3dReady)
-                    _d3dRenderer.Resize(Math.Max(1, _captureOverlayPanel.ClientSize.Width), Math.Max(1, _captureOverlayPanel.ClientSize.Height));
-            };
-            _captureOverlayPanel.MouseDown += CaptureOverlay_MouseDown;
-            _captureOverlayPanel.MouseUp += CaptureOverlay_MouseUp;
-            _captureOverlayPanel.MouseMove += CaptureOverlay_MouseMove;
-            _captureOverlayPanel.MouseWheel += CaptureOverlay_MouseWheel;
-            _ = _captureOverlayPanel.Handle;
-
-            _d3dRenderer.Initialize(_captureOverlayPanel.Handle,
-                Math.Max(1, _captureOverlayPanel.ClientSize.Width),
-                Math.Max(1, _captureOverlayPanel.ClientSize.Height));
-            _d3dRenderer.SetSaturation(SaturationPercent);
-            _d3dReady = true;
-            var captureDevice = _d3dRenderer.CreateWinRtCaptureDevice();
-            _scrcpyCapture = new ScrcpyWindowCapture(hwnd, captureDevice,
-                (texture, width, height) => _d3dRenderer.PresentCapturedBgraTexture(texture, width, height));
-
-            DiagnosticLog.Event("scrcpy_window_attached", new
-            {
-                hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64(),
-                saturationCapture = true, captureWidth = _captureOverlayPanel.ClientSize.Width,
-                captureHeight = _captureOverlayPanel.ClientSize.Height
-            });
+                DiagnosticLog.Event("scrcpy_gpu_capture_unavailable", new { error = captureError.ToString() });
+                try { _scrcpyCapture?.Dispose(); } catch { }
+                _scrcpyCapture = null;
+                try { _captureOverlayPanel?.Dispose(); } catch { }
+                _captureOverlayPanel = null;
+                try { _d3dRenderer.Dispose(); } catch { }
+                _d3dReady = false;
+                // Keep the original scrcpy child visible and controllable if WGC/GPU
+                // capture is unavailable on this Windows/driver combination.
+                return true;
+            }
             return true;
         }
         catch (Exception ex)
