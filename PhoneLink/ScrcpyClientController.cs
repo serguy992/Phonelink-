@@ -11,6 +11,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
     private readonly string _clientPath;
     private Process? _process;
     private readonly object _gate = new();
+    public event Action? Exited;
 
     public ScrcpyClientController(string baseDirectory)
     {
@@ -34,7 +35,9 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         {
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(_clientPath)!,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
         void Add(string name, string value) { info.ArgumentList.Add(name); info.ArgumentList.Add(value); }
         Add("--serial", serial);
@@ -48,12 +51,17 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         if (lowLatency) Add("--video-buffer", "0");
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+        process.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) DiagnosticLog.Event("scrcpy_client_stdout", new { line = e.Data }); };
+        process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) DiagnosticLog.Event("scrcpy_client_stderr", new { line = e.Data }); };
+        process.Exited += (_, _) => { DiagnosticLog.Event("scrcpy_client_exited", new { exitCode = SafeExitCode(process) }); Exited?.Invoke(); };
         if (!process.Start())
         {
             process.Dispose();
             throw new InvalidOperationException("Не удалось запустить Windows-клиент scrcpy.");
         }
         lock (_gate) _process = process;
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
         DiagnosticLog.Event("scrcpy_client_started", new
         {
             version = Version, serial, maxSize, maxFps, videoBitRate,
@@ -93,6 +101,8 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         }, IntPtr.Zero);
         return found;
     }
+
+    private static int? SafeExitCode(Process process) { try { return process.ExitCode; } catch { return null; } }
 
     public Task StopAsync()
     {
