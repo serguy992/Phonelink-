@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace PhoneLink;
 
@@ -12,6 +13,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
     private Process? _process;
     private readonly object _gate = new();
     public event Action? Exited;
+    public event Action<int, int>? VideoSizeChanged;
 
     public ScrcpyClientController(string baseDirectory)
     {
@@ -51,8 +53,22 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         if (lowLatency) Add("--video-buffer", "0");
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-        process.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) DiagnosticLog.Event("scrcpy_client_stdout", new { line = e.Data }); };
-        process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) DiagnosticLog.Event("scrcpy_client_stderr", new { line = e.Data }); };
+        void HandleOutput(string? line, string stream)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            DiagnosticLog.Event(stream, new { line });
+            // scrcpy reports decoded video dimensions whenever the phone rotates.
+            var match = Regex.Match(line, @"(?:Initial\s+|New\s+)?texture:\s*(\d{2,5})\s*x\s*(\d{2,5})",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!match.Success) return;
+            if (!int.TryParse(match.Groups[1].Value, out var width) ||
+                !int.TryParse(match.Groups[2].Value, out var height) ||
+                width <= 0 || height <= 0) return;
+            DiagnosticLog.Event("scrcpy_video_dimensions", new { width, height });
+            VideoSizeChanged?.Invoke(width, height);
+        }
+        process.OutputDataReceived += (_, e) => HandleOutput(e.Data, "scrcpy_client_stdout");
+        process.ErrorDataReceived += (_, e) => HandleOutput(e.Data, "scrcpy_client_stderr");
         process.Exited += (_, _) => { DiagnosticLog.Event("scrcpy_client_exited", new { exitCode = SafeExitCode(process) }); Exited?.Invoke(); };
         if (!process.Start())
         {
