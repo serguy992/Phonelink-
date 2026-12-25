@@ -482,14 +482,9 @@ public MainWindow()
             if (clientWindow == IntPtr.Zero)
                 throw new TimeoutException("scrcpy запустился, но его окно не появилось за 20 секунд.");
 
-            if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
+            if (_videoWindow == null || !await _videoWindow.AttachExternalWindowAsync(clientWindow, connectToken))
                 throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
-            if (_videoWindow.SaturationCaptureStarting)
-            {
-                var firstFilteredFrame = await _videoWindow.WaitForSaturationFrameAsync(TimeSpan.FromSeconds(3), connectToken);
-                if (!firstFilteredFrame) _videoWindow.DisableSaturationOverlay();
-            }
             SaturationSlider.IsEnabled = _videoWindow.SaturationFilterActive;
             if (_videoWindow.SaturationFilterActive)
                 SetConnectionStatus("scrcpy управляет трансляцией и Android. GPU-фильтр насыщенности активен.");
