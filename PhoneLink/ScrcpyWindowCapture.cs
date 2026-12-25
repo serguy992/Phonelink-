@@ -135,7 +135,6 @@ public sealed class ScrcpyWindowCapture : IDisposable
         try { _session?.Dispose(); } catch { }
         try { _pool?.Dispose(); } catch { }
         try { _item.Closed -= Item_Closed; } catch { }
-        try { (_item as IDisposable)?.Dispose(); } catch { }
         try { (_device as IDisposable)?.Dispose(); } catch { }
         _session = null;
         _pool = null;
