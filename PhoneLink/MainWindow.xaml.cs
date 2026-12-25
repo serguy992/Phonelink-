@@ -485,6 +485,7 @@ public MainWindow()
             if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
                 throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
+            SaturationSlider.IsEnabled = _videoWindow.SaturationFilterActive;
             if (_videoWindow.SaturationFilterActive)
                 SetConnectionStatus("scrcpy управляет трансляцией и Android. GPU-фильтр насыщенности активен.");
             else
@@ -593,6 +594,7 @@ public MainWindow()
             _videoWindow = null;
             if (window != null && window.IsVisible)
                 await Dispatcher.InvokeAsync(() => window.Close());
+            if (SaturationSlider != null) SaturationSlider.IsEnabled = true;
             _activeSerial = null;
             DiagnosticLog.Stop("stream_stopped");
 
