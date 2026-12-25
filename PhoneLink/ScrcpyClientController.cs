@@ -58,7 +58,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(line)) return;
             DiagnosticLog.Event(stream, new { line });
             // scrcpy reports decoded video dimensions whenever the phone rotates.
-            var match = Regex.Match(line, @"(?:Initial\s+|New\s+)?texture:\s*(\d{2,5})\s*x\s*(\d{2,5})",
+            var match = Regex.Match(line, @"texture:\s*(?:size=)?\s*(\d{2,5})\s*x\s*(\d{2,5})",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             if (!match.Success) return;
             if (!int.TryParse(match.Groups[1].Value, out var width) ||
