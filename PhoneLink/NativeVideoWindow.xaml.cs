@@ -195,6 +195,16 @@ public partial class NativeVideoWindow : Window
         }
     }
 
+    public void SetExternalVideoOrientation(int width, int height)
+    {
+        if (!_externalClientMode || width <= 0 || height <= 0) return;
+        var landscape = width > height;
+        var state = landscape ? 1 : 0;
+        if (Interlocked.Exchange(ref _orientationState, state) == state) return;
+        ApplyPhoneOrientation(landscape);
+        DiagnosticLog.Event("phone_orientation_applied", new { width, height, landscape });
+    }
+
     private void RefreshVideoViewportAfterWindowChange()
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
