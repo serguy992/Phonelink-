@@ -15,6 +15,7 @@ import android.view.Gravity
 
 class MainActivity : Activity() {
     private val requestCapture = 4107
+    private val requestExportLog = 4108
     private var captureMaxSize = 1280
     private var captureFps = 30
     private var captureBitrate = 4_000_000
@@ -46,6 +47,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AndroidFileLog.initialize(this)
+        AndroidFileLog.i("MainActivity", "PhoneLink Capture activity created")
         captureMaxSize = (intent?.getIntExtra(CaptureService.EXTRA_MAX_SIZE, 1280) ?: 1280).coerceIn(480, 2400)
         captureFps = (intent?.getIntExtra(CaptureService.EXTRA_FPS, 30) ?: 30).coerceIn(15, 60)
         captureBitrate = (intent?.getIntExtra(CaptureService.EXTRA_BITRATE, 4_000_000) ?: 4_000_000).coerceIn(1_000_000, 20_000_000)
@@ -53,6 +56,17 @@ class MainActivity : Activity() {
             text = "PhoneLink: разрешите захват экрана, затем подключите компьютер."
             textSize = 16f
             gravity = Gravity.CENTER
+        }
+        val exportLog = Button(this).apply {
+            text = "Сохранить журнал ошибок"
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TITLE, "PhoneLink-Android-Diagnostics.txt")
+                }
+                startActivityForResult(intent, requestExportLog)
+            }
         }
         val start = Button(this).apply {
             text = "Разрешить передачу экрана"
@@ -67,15 +81,25 @@ class MainActivity : Activity() {
             setPadding(24, 24, 24, 24)
             addView(status)
             addView(start)
+            addView(exportLog)
         })
     }
 
     @Deprecated("Use Activity Result API in production")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestExportLog) {
+            if (resultCode == RESULT_OK && data?.data != null) {
+                val saved = AndroidFileLog.export(this, data.data!!)
+                status.text = if (saved) "Журнал PhoneLink сохранён." else "Не удалось сохранить журнал."
+                AndroidFileLog.i("MainActivity", "User requested Android diagnostic log export; success=$saved")
+            }
+            return
+        }
         if (requestCode != requestCapture) return
         if (resultCode != RESULT_OK || data == null) {
             status.text = "Разрешение не предоставлено."
+            AndroidFileLog.w("MainActivity", "Screen capture permission was not granted")
             return
         }
         val service = Intent(this, CaptureService::class.java).apply {
@@ -88,8 +112,10 @@ class MainActivity : Activity() {
         try {
             startForegroundService(service)
             status.text = "Запрос принят. Проверяем запуск захвата и TCP-сервера…"
+            AndroidFileLog.i("MainActivity", "Foreground capture service start requested")
         } catch (e: Exception) {
             status.text = "ОШИБКА запуска службы: ${e.javaClass.simpleName}: ${e.message ?: "без описания"}"
+            AndroidFileLog.e("MainActivity", "Failed to start foreground capture service", e)
         }
     }
 }
