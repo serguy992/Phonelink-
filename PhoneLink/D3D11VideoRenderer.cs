@@ -7,8 +7,6 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Vortice.Mathematics;
-using Windows.Graphics.DirectX.Direct3D11;
-using WinRT;
 using static Vortice.Direct3D11.D3D11;
 using static Vortice.DXGI.DXGI;
 
@@ -193,59 +191,6 @@ public sealed class D3D11VideoRenderer : IDisposable
             CreateBackBuffer();
         }
     }
-
-    public IDirect3DDevice CreateWinRtCaptureDevice()
-    {
-        lock (_gate)
-        {
-            if (_disposed || _device is null) throw new InvalidOperationException("D3D11 renderer is not initialized.");
-            using var dxgi = _device.QueryInterface<IDXGIDevice>();
-            var hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi.NativePointer, out var pointer);
-            if (hr < 0) Marshal.ThrowExceptionForHR(hr);
-            try { return MarshalInterface<IDirect3DDevice>.FromAbi(pointer); }
-            finally { Marshal.Release(pointer); }
-        }
-    }
-
-    /// <summary>Samples a WGC BGRA texture directly on the GPU and applies the color shader.</summary>
-    public void PresentCapturedBgraTexture(IntPtr texturePointer, int width, int height)
-    {
-        lock (NativeH264Decoder.SharedD3DContextGate)
-        lock (_gate)
-        {
-            if (_disposed || _swapChain is null || _device is null || _context is null) return;
-            if (texturePointer == IntPtr.Zero || width < 2 || height < 2) return;
-
-            Marshal.AddRef(texturePointer);
-            using var texture = new ID3D11Texture2D(texturePointer);
-            if (texture.Description.Format != Format.B8G8R8A8_UNorm)
-                throw new InvalidOperationException($"Unexpected WGC texture format: {texture.Description.Format}.");
-            using var frameView = _device.CreateShaderResourceView(texture);
-            var controls = new ColorControls
-            {
-                Saturation = _saturation,
-                IsNv12 = 0f,
-                FullRange = 1f,
-                Bt601 = 0f
-            };
-            _context.UpdateSubresource(in controls, _colorControls!, 0, 0, 0, null);
-            _context.OMSetRenderTargets(_backBufferView!);
-            _context.ClearRenderTargetView(_backBufferView!, new Color4(0f, 0f, 0f, 1f));
-            _context.RSSetViewport(CalculateViewport(width, height));
-            _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-            _context.VSSetShader(_vertexShader);
-            _context.PSSetShader(_pixelShader);
-            _context.PSSetConstantBuffer(0, _colorControls);
-            _context.PSSetShaderResources(0, [frameView, null, null]);
-            _context.PSSetSamplers(0, [_sampler!]);
-            _context.Draw(3, 0);
-            _context.PSUnsetShaderResource(0);
-            _swapChain.Present(0, PresentFlags.None);
-        }
-    }
-
-    [DllImport("d3d11.dll", EntryPoint = "CreateDirect3D11DeviceFromDXGIDevice", SetLastError = true)]
-    private static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
 
     public void SetSaturation(int percent)
     {
