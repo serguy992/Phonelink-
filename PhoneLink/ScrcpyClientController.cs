@@ -71,7 +71,9 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         DiagnosticLog.Event("scrcpy_client_started", new
         {
             version = Version, serial, maxSize, maxFps, videoBitRate,
-            alwaysOnTop, lowLatency, audioEnabled, gamepadEnabled, processId = process.Id
+            alwaysOnTop, lowLatency, audioEnabled, gamepadEnabled,
+            hardwareDecoder = "auto", renderDriver = "direct3d11", videoBufferMs = 0,
+            processId = process.Id
         });
     }
 
