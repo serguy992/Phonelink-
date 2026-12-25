@@ -17,6 +17,7 @@ public partial class MainWindow : Window
         "PhoneLink", "settings.json");
     private NativeVideoReceiver? _nativeReceiver;
     private ScrcpyServerController? _scrcpyServer;
+    private ScrcpyClientController? _scrcpyClient;
     private NativeVideoWindow? _videoWindow;
     private PointerTransport? _pointer;
     private CancellationTokenSource? _nativeConnectCts;
@@ -63,7 +64,7 @@ public MainWindow()
     private async Task RefreshDevicesAsync()
     {
         // Avoid polling ADB while the native video receiver is active.
-        if (_nativeReceiver != null) return;
+        if (_nativeReceiver != null || _scrcpyClient != null) return;
         if (!await _refreshLock.WaitAsync(0)) return;
         try
         {
@@ -403,9 +404,9 @@ public MainWindow()
 
     private async void Connect_Click(object sender, RoutedEventArgs e)
     {
-        if (_nativeReceiver != null)
+        if (_nativeReceiver != null || _scrcpyClient != null)
         {
-            SetConnectionStatus("Видеоприёмник уже запущен.");
+            SetConnectionStatus("Трансляция уже запущена.");
             return;
         }
         if (DeviceBox.SelectedItem is not string serial)
@@ -414,18 +415,12 @@ public MainWindow()
             _ = RefreshDevicesAsync();
             return;
         }
-        if (!File.Exists(ScrcpyServerPath))
-        {
-            SetConnectionStatus("Не найден scrcpy-server.jar. Переустановите PhoneLink или установите сборку с сервером scrcpy.");
-            return;
-        }
         if (GameModeCheck.IsChecked == true)
         {
             MaxSizeBox.Text = "1024";
             FpsBox.Text = "60";
             BitrateBox.Text = "8M";
         }
-
         if (!int.TryParse(MaxSizeBox.Text.Trim(), out var maxSize) || maxSize < 480 || maxSize > 4096 ||
             !int.TryParse(FpsBox.Text.Trim(), out var fps) || fps < 5 || fps > 120 ||
             string.IsNullOrWhiteSpace(BitrateBox.Text))
@@ -446,14 +441,25 @@ public MainWindow()
         try
         {
             DiagnosticLog.Start(WifiModeRadio.IsChecked == true ? "Wi-Fi" : "USB",
-                new { engine = "scrcpy-server", scrcpyVersion = ScrcpyServerController.Version,
+                new { engine = "scrcpy-windows-client", scrcpyVersion = ScrcpyClientController.Version,
                     maxSize, fps, bitrate, saturation = SaturationSlider.Value });
-            DiagnosticLog.Event("connection_start", new { engine = "scrcpy-server" });
-            SetConnectionStatus("Запускаем scrcpy на телефоне…");
-
+            DiagnosticLog.Event("connection_start", new { engine = "scrcpy-windows-client", serial });
+            SetConnectionStatus("Подготавливаем окно PhoneLink…");
             _activeSerial = serial;
-            _scrcpyServer = new ScrcpyServerController(AdbPath, ScrcpyServerPath);
-            await _scrcpyServer.StartAsync(serial, maxSize, fps, bitrate);
+            _nativeConnectCts = new CancellationTokenSource();
+            var connectToken = _nativeConnectCts.Token;
+
+            _videoWindow = new NativeVideoWindow(externalClientMode: true)
+            {
+                Topmost = AlwaysOnTopCheck.IsChecked == true,
+                Title = "PhoneLink — экран телефона"
+            };
+            _videoWindow.Closed += (_, _) =>
+            {
+                if (_scrcpyClient != null) _ = StopStreamAsync();
+            };
+            _videoWindow.Show();
+
             if (ScreenOffCheck.IsChecked == true)
             {
                 await RunAdbControlAsync("-s", serial, "shell", "input", "keyevent", "223");
@@ -461,97 +467,46 @@ public MainWindow()
                 DiagnosticLog.Event("phone_screen_turned_off");
             }
 
-            _videoWindow = new NativeVideoWindow
-            {
-                Topmost = AlwaysOnTopCheck.IsChecked == true,
-                SaturationPercent = (int)Math.Round(SaturationSlider.Value)
-            };
-            _pointer = new PointerTransport(AdbPath, serial, message =>
-                Dispatcher.BeginInvoke(new Action(() => SetConnectionStatus(message))));
-            var pointer = _pointer;
-            _videoWindow.ScreenPointer += pointer.Send;
-            _videoWindow.ScreenKey += pointer.SendKey;
-            _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
-            _videoWindow.Show();
+            SetConnectionStatus("Запускаем полноценный Windows-клиент scrcpy…");
+            var scrcpyClient = new ScrcpyClientController(_baseDir);
+            _scrcpyClient = scrcpyClient;
+            scrcpyClient.Exited += () => Dispatcher.BeginInvoke(new Action(() => _ = HandleScrcpyClientExitAsync(scrcpyClient)));
+            scrcpyClient.Start(serial, maxSize, fps, bitrate,
+                stayAwake: true, alwaysOnTop: AlwaysOnTopCheck.IsChecked == true,
+                windowTitle: "PhoneLink Screen", lowLatency: GameModeCheck.IsChecked == true,
+                audioEnabled: AudioCheck.IsChecked == true,
+                gamepadEnabled: GamepadCheck.IsChecked == true);
 
-            var receiver = new NativeVideoReceiver();
-            _nativeReceiver = receiver;
-            _nativeConnectCts = new CancellationTokenSource();
-            var connectToken = _nativeConnectCts.Token;
-            var sharedDecodeDevice = await _videoWindow.WaitForSharedDecodeDeviceAsync(connectToken);
-            DiagnosticLog.Event("d3d11_shared_decode_device", new { available = sharedDecodeDevice != IntPtr.Zero });
+            SetConnectionStatus("Ожидаем окно scrcpy…");
+            var clientWindow = await _scrcpyClient.WaitForWindowAsync(TimeSpan.FromSeconds(20), connectToken);
+            if (clientWindow == IntPtr.Zero)
+                throw new TimeoutException("scrcpy запустился, но его окно не появилось за 20 секунд.");
 
-            receiver.GpuFrameReady += (texture, slice, width, height, fullRange, bt601) =>
-            {
-                var target = _videoWindow;
-                if (target != null)
-                    target.PresentGpuFrame(texture, slice, width, height, fullRange, bt601);
-            };
-            receiver.FrameReady += (frame, width, height) =>
-            {
-                var target = _videoWindow;
-                if (target != null)
-                {
-                    var presentStarted = Stopwatch.GetTimestamp();
-                    target.PresentFrame(frame, width, height);
-                    Interlocked.Add(ref _diagnosticPresentTicks, Stopwatch.GetTimestamp() - presentStarted);
-                    var frameCount = Interlocked.Increment(ref _diagnosticFrameCount);
-                    if (frameCount % 120 == 0)
-                    {
-                        var elapsedTicks = Interlocked.Exchange(ref _diagnosticPresentTicks, 0);
-                        DiagnosticLog.Event("frame_submit_window", new
-                        {
-                            frames = 120,
-                            averagePresentCallMs = Math.Round(elapsedTicks * 1000.0 / Stopwatch.Frequency / 120, 3),
-                            width, height
-                        });
-                    }
-                }
-                else System.Buffers.ArrayPool<byte>.Shared.Return(frame);
-            };
-            receiver.StatusChanged += message =>
-            {
-                DiagnosticLog.Event("receiver_status", new { message });
-                Dispatcher.BeginInvoke(() => SetConnectionStatus(message));
-            };
+            if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
+                throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
-            SetConnectionStatus("Подключаем встроенный видеопоток scrcpy…");
-            var deadline = DateTime.UtcNow.AddSeconds(45);
-            Exception? lastError = null;
-            var attempt = 0;
-            while (DateTime.UtcNow < deadline && !connectToken.IsCancellationRequested)
-            {
-                attempt++;
-                try
-                {
-                    SetConnectionStatus($"Подключаемся к scrcpy… попытка {attempt}.");
-                    await receiver.StartScrcpyAsync("127.0.0.1", 27183, sharedDecodeDevice, connectToken);
-                    SetConnectionStatus("scrcpy подключён. Изображение выводится через PhoneLink; насыщенность регулируется ползунком.");
-                    SaveSettings();
-                    return;
-                }
-                catch (OperationCanceledException) when (connectToken.IsCancellationRequested) { break; }
-                catch (Exception ex)
-                {
-                    lastError = ex;
-                    SetConnectionStatus($"Ожидаем видеопоток scrcpy (попытка {attempt}): {ex.Message}");
-                    await Task.Delay(500, connectToken);
-                }
-            }
-
-            if (connectToken.IsCancellationRequested) return;
-            throw new TimeoutException("Не удалось получить видеопоток scrcpy за 45 секунд. " + lastError?.Message);
+            SetConnectionStatus("scrcpy управляет видео, мышью и клавиатурой. Цветовой GPU-фильтр ещё подключается; сохранённое значение насыщенности пока не применяется к окну scrcpy.");
+            DiagnosticLog.Event("scrcpy_client_embedded", new { serial, maxSize, fps, bitrate, window = clientWindow.ToInt64() });
+            SaveSettings();
         }
         catch (OperationCanceledException)
         {
-            SetConnectionStatus("Трансляция остановлена.");
+            SetConnectionStatus("Подключение остановлено.");
+            await StopStreamAsync();
         }
         catch (Exception ex)
         {
             DiagnosticLog.Event("connection_exception", new { error = ex.ToString() });
             await StopStreamAsync();
-            SetConnectionStatus("Не удалось запустить scrcpy: " + ex.Message);
+            SetConnectionStatus("Не удалось запустить Windows-клиент scrcpy: " + ex.Message);
         }
+    }
+
+    private async Task HandleScrcpyClientExitAsync(ScrcpyClientController client)
+    {
+        if (!ReferenceEquals(_scrcpyClient, client)) return;
+        await StopStreamAsync();
+        SetConnectionStatus("Клиент scrcpy завершил трансляцию.");
     }
 
     private void SaveDiagnostics_Click(object sender, RoutedEventArgs e)
@@ -618,11 +573,15 @@ public MainWindow()
                 catch (Exception ex) { DiagnosticLog.Event("phone_screen_wake_error", new { error = ex.Message }); }
                 _screenOffApplied = false;
             }
+            var scrcpyClient = _scrcpyClient;
+            _scrcpyClient = null;
+            if (scrcpyClient != null)
+                await scrcpyClient.StopAsync();
+
             var scrcpyServer = _scrcpyServer;
             _scrcpyServer = null;
             if (scrcpyServer != null)
                 await scrcpyServer.StopAsync();
-
 
             var pointer = _pointer;
             _pointer = null;

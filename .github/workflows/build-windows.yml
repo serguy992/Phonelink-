@@ -98,6 +98,18 @@ jobs:
           Expand-Archive ffmpeg-shared.zip -DestinationPath ffmpeg-unpacked
       - name: Publish PhoneLink
         run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+      - name: Bundle official scrcpy Windows client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-win64-v5.2.zip' -OutFile scrcpy-win64.zip
+          $scrcpyHash = (Get-FileHash scrcpy-win64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($scrcpyHash -ne 'f5f70ed1f7fa09577f1b6d79743623bfd52f325c5e4d3c37eec6771d8234e0fa') { throw ('scrcpy archive SHA256 mismatch: ' + $scrcpyHash) }
+          Expand-Archive scrcpy-win64.zip -DestinationPath scrcpy-unpacked
+          $scrcpyRoot = Get-ChildItem 'scrcpy-unpacked' -Directory | Select-Object -First 1
+          if (-not $scrcpyRoot -or -not (Test-Path (Join-Path $scrcpyRoot.FullName 'scrcpy.exe'))) { throw 'Official scrcpy Windows client archive is incomplete.' }
+          New-Item -ItemType Directory -Force -Path 'publish/scrcpy' | Out-Null
+          Copy-Item (Join-Path $scrcpyRoot.FullName '*') 'publish/scrcpy/' -Recurse -Force
       - name: Bundle FFmpeg native libraries
         shell: pwsh
         run: |
