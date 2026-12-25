@@ -303,7 +303,7 @@ public partial class NativeVideoWindow : Window
 
     private void NativeVideoWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        var keyCode = MapVirtualKeyToAndroid(System.Windows.Interop.KeyInterop.VirtualKeyFromKey(e.Key));
+        var keyCode = MapVirtualKeyToAndroid(System.Windows.Input.KeyInterop.VirtualKeyFromKey(e.Key));
         if (keyCode == null) return;
         ScreenKey?.Invoke(keyCode);
         e.Handled = true;
