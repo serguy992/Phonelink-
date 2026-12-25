@@ -26,6 +26,8 @@ public partial class MainWindow : Window
     private bool _dark = true;
     private bool _allowClose;
     private bool _gameModeChangeGuard;
+    private string? _activeSerial;
+    private bool _screenOffApplied;
     private long _diagnosticFrameCount;
     private long _diagnosticPresentTicks;
 public MainWindow()
@@ -417,6 +419,13 @@ public MainWindow()
             SetConnectionStatus("Не найден scrcpy-server.jar. Переустановите PhoneLink или установите сборку с сервером scrcpy.");
             return;
         }
+        if (GameModeCheck.IsChecked == true)
+        {
+            MaxSizeBox.Text = "1024";
+            FpsBox.Text = "60";
+            BitrateBox.Text = "8M";
+        }
+
         if (!int.TryParse(MaxSizeBox.Text.Trim(), out var maxSize) || maxSize < 480 || maxSize > 4096 ||
             !int.TryParse(FpsBox.Text.Trim(), out var fps) || fps < 5 || fps > 120 ||
             string.IsNullOrWhiteSpace(BitrateBox.Text))
@@ -442,8 +451,15 @@ public MainWindow()
             DiagnosticLog.Event("connection_start", new { engine = "scrcpy-server" });
             SetConnectionStatus("Запускаем scrcpy на телефоне…");
 
+            _activeSerial = serial;
             _scrcpyServer = new ScrcpyServerController(AdbPath, ScrcpyServerPath);
             await _scrcpyServer.StartAsync(serial, maxSize, fps, bitrate);
+            if (ScreenOffCheck.IsChecked == true)
+            {
+                await RunAdbControlAsync("-s", serial, "shell", "input", "keyevent", "223");
+                _screenOffApplied = true;
+                DiagnosticLog.Event("phone_screen_turned_off");
+            }
 
             _videoWindow = new NativeVideoWindow
             {
@@ -454,6 +470,7 @@ public MainWindow()
                 Dispatcher.BeginInvoke(new Action(() => SetConnectionStatus(message))));
             var pointer = _pointer;
             _videoWindow.ScreenPointer += pointer.Send;
+            _videoWindow.ScreenKey += pointer.SendKey;
             _videoWindow.Closed += (_, _) => { if (_nativeReceiver != null) _ = StopStreamAsync(); };
             _videoWindow.Show();
 
@@ -591,6 +608,16 @@ public MainWindow()
                 await receiver.DisposeAsync();
             }
             connectCts?.Dispose();
+            if (_screenOffApplied && !string.IsNullOrWhiteSpace(_activeSerial))
+            {
+                try
+                {
+                    await RunAdbControlAsync("-s", _activeSerial, "shell", "input", "keyevent", "224");
+                    DiagnosticLog.Event("phone_screen_woken_after_stream");
+                }
+                catch (Exception ex) { DiagnosticLog.Event("phone_screen_wake_error", new { error = ex.Message }); }
+                _screenOffApplied = false;
+            }
             var scrcpyServer = _scrcpyServer;
             _scrcpyServer = null;
             if (scrcpyServer != null)
@@ -604,6 +631,7 @@ public MainWindow()
             _videoWindow = null;
             if (window != null && window.IsVisible)
                 await Dispatcher.InvokeAsync(() => window.Close());
+            _activeSerial = null;
             DiagnosticLog.Stop("stream_stopped");
 
         }
@@ -618,7 +646,17 @@ public MainWindow()
     {
         if (_loadingSettings || _gameModeChangeGuard) return;
         _gameModeChangeGuard = true;
-        try { SaveSettings(); }
+        try
+        {
+            if (GameModeCheck.IsChecked == true)
+            {
+                MaxSizeBox.Text = "1024";
+                FpsBox.Text = "60";
+                BitrateBox.Text = "8M";
+                ProfileBox.SelectedIndex = 4;
+            }
+            SaveSettings();
+        }
         finally { _gameModeChangeGuard = false; }
     }
 

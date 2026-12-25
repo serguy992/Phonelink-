@@ -42,6 +42,7 @@ public partial class NativeVideoWindow : Window
     private double _restoreWidth = 900;
     private double _restoreHeight = 650;
     public event Action<string, int, int>? ScreenPointer;
+    public event Action<string>? ScreenKey;
 
     public Task<IntPtr> WaitForSharedDecodeDeviceAsync(CancellationToken cancellationToken) =>
         _sharedDecodeDeviceReady.Task.WaitAsync(cancellationToken);
@@ -67,6 +68,9 @@ public partial class NativeVideoWindow : Window
         {
             if (_d3dReady) _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
         };
+        _d3dPanel.TabStop = true;
+        _d3dPanel.KeyDown += D3DPanel_KeyDown;
+        PreviewKeyDown += NativeVideoWindow_PreviewKeyDown;
         _d3dPanel.MouseDown += D3DPanel_MouseDown;
         _d3dPanel.MouseUp += D3DPanel_MouseUp;
         _d3dPanel.MouseMove += D3DPanel_MouseMove;
@@ -288,8 +292,44 @@ public partial class NativeVideoWindow : Window
         }
     }
 
+    private void D3DPanel_KeyDown(object? sender, System.Windows.Forms.KeyEventArgs e)
+    {
+        var keyCode = MapVirtualKeyToAndroid((int)e.KeyCode);
+        if (keyCode == null) return;
+        ScreenKey?.Invoke(keyCode);
+        e.Handled = true;
+        e.SuppressKeyPress = true;
+    }
+
+    private void NativeVideoWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var keyCode = MapVirtualKeyToAndroid(System.Windows.Input.KeyInterop.VirtualKeyFromKey(e.Key));
+        if (keyCode == null) return;
+        ScreenKey?.Invoke(keyCode);
+        e.Handled = true;
+    }
+
+    private static string? MapVirtualKeyToAndroid(int key)
+    {
+        if (key >= 0x41 && key <= 0x5A) return "KEYCODE_" + (char)key;
+        if (key >= 0x30 && key <= 0x39) return "KEYCODE_" + (char)key;
+        if (key >= 0x70 && key <= 0x7B) return "KEYCODE_F" + (key - 0x70 + 1);
+        return key switch
+        {
+            0x08 => "KEYCODE_DEL", 0x09 => "KEYCODE_TAB", 0x0D => "KEYCODE_ENTER",
+            0x10 => "KEYCODE_SHIFT_LEFT", 0x11 => "KEYCODE_CTRL_LEFT", 0x12 => "KEYCODE_ALT_LEFT",
+            0x1B => "KEYCODE_BACK", 0x20 => "KEYCODE_SPACE", 0x21 => "KEYCODE_PAGE_UP",
+            0x22 => "KEYCODE_PAGE_DOWN", 0x23 => "KEYCODE_MOVE_END", 0x24 => "KEYCODE_MOVE_HOME",
+            0x25 => "KEYCODE_DPAD_LEFT", 0x26 => "KEYCODE_DPAD_UP", 0x27 => "KEYCODE_DPAD_RIGHT",
+            0x28 => "KEYCODE_DPAD_DOWN", 0x2D => "KEYCODE_INSERT", 0x2E => "KEYCODE_FORWARD_DEL",
+            0x5B => "KEYCODE_META_LEFT", 0x5C => "KEYCODE_META_RIGHT", 0xAE => "KEYCODE_VOLUME_DOWN",
+            0xAF => "KEYCODE_VOLUME_UP", 0xAD => "KEYCODE_VOLUME_MUTE", _ => null
+        };
+    }
+
     private void D3DPanel_MouseDown(object? sender, WinFormsMouseEventArgs e)
     {
+        _d3dPanel.Focus();
         if (e.Button != WinFormsMouseButtons.Left || _d3dGestureStart != null) return;
         var start = new WpfPoint(e.X, e.Y);
         if (!TryMapD3DPoint(start, out _, out _)) return;
@@ -356,6 +396,7 @@ public partial class NativeVideoWindow : Window
 
     private void VideoImage_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        Keyboard.Focus(this);
         _gestureStartedAt = Environment.TickCount64;
         _gestureStart = e.GetPosition(VideoImage);
         if (TryMapToScreen(_gestureStart.Value, out var x, out var y)) ScreenPointer?.Invoke("DOWN", x, y);

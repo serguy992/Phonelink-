@@ -8,7 +8,7 @@ namespace PhoneLink;
 internal sealed class PointerTransport : IAsyncDisposable
 {
     private readonly object gate = new();
-    private readonly LinkedList<(string action, int x, int y)> queue = new();
+    private readonly LinkedList<(string action, int x, int y, string? keyCode)> queue = new();
     private readonly SemaphoreSlim signal = new(0);
     private readonly CancellationTokenSource stop = new();
     private readonly string adb, serial;
@@ -28,10 +28,22 @@ internal sealed class PointerTransport : IAsyncDisposable
             if (closed) return;
             if (action == "MOVE" && queue.Last?.Value.action == "MOVE")
             {
-                queue.Last.Value = (action, x, y);
+                queue.Last.Value = (action, x, y, null);
                 return;
             }
-            queue.AddLast((action, x, y));
+            queue.AddLast((action, x, y, null));
+            signal.Release();
+        }
+    }
+
+    public void SendKey(string keyCode)
+    {
+        if (string.IsNullOrWhiteSpace(keyCode) || !keyCode.StartsWith("KEYCODE_", StringComparison.Ordinal) ||
+            keyCode.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) return;
+        lock (gate)
+        {
+            if (closed) return;
+            queue.AddLast(("KEY", 0, 0, keyCode));
             signal.Release();
         }
     }
@@ -58,7 +70,7 @@ internal sealed class PointerTransport : IAsyncDisposable
             while (true)
             {
                 await signal.WaitAsync(stop.Token);
-                (string action, int x, int y) item;
+                (string action, int x, int y, string? keyCode) item;
                 lock (gate)
                 {
                     if (queue.First == null) continue;
@@ -68,8 +80,10 @@ internal sealed class PointerTransport : IAsyncDisposable
                 // ADB shell processes stdin commands in order. Do not round-trip
                 // an acknowledgement for every MOVE: that adds one device/USB
                 // scheduling delay per pointer event and makes dragging sluggish.
-                await process.StandardInput.WriteLineAsync(
-                    $"input motionevent {item.action} {item.x} {item.y} >/dev/null 2>&1");
+                var command = item.action == "KEY"
+                    ? $"input keyevent {item.keyCode} >/dev/null 2>&1"
+                    : $"input motionevent {item.action} {item.x} {item.y} >/dev/null 2>&1";
+                await process.StandardInput.WriteLineAsync(command);
                 await process.StandardInput.FlushAsync();
                 down = item.action != "UP";
                 lastX = item.x; lastY = item.y;
