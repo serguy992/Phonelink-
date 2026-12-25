@@ -23,9 +23,18 @@ public sealed class ScrcpyWindowCapture : IDisposable
     private Direct3D11CaptureFramePool? _pool;
     private GraphicsCaptureSession? _session;
     private int _processing;
+    private readonly TaskCompletionSource<bool> _firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _width;
     private int _height;
     private bool _disposed;
+
+    public bool HasReceivedFrame => _firstFrame.Task.IsCompletedSuccessfully && _firstFrame.Task.Result;
+
+    public async Task<bool> WaitForFirstFrameAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try { return await _firstFrame.Task.WaitAsync(timeout, cancellationToken).ConfigureAwait(false); }
+        catch (TimeoutException) { return false; }
+    }
 
     public ScrcpyWindowCapture(IntPtr hwnd, IDirect3DDevice device, Action<IntPtr, int, int> present)
     {
@@ -79,7 +88,11 @@ public sealed class ScrcpyWindowCapture : IDisposable
                 var iid = Texture2DIid;
                 var texture = access.GetInterface(ref iid);
                 var presentStarted = Stopwatch.GetTimestamp();
-                try { _present(texture, size.Width, size.Height); }
+                try
+                {
+                    _present(texture, size.Width, size.Height);
+                    _firstFrame.TrySetResult(true);
+                }
                 finally
                 {
                     Marshal.Release(texture);
@@ -117,6 +130,7 @@ public sealed class ScrcpyWindowCapture : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _firstFrame.TrySetResult(false);
         try { if (_pool != null) _pool.FrameArrived -= Pool_FrameArrived; } catch { }
         try { _session?.Dispose(); } catch { }
         try { _pool?.Dispose(); } catch { }
