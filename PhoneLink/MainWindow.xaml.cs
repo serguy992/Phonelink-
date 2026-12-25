@@ -466,8 +466,10 @@ public MainWindow()
             }
 
             SetConnectionStatus("Запускаем полноценный Windows-клиент scrcpy…");
-            _scrcpyClient = new ScrcpyClientController(_baseDir);
-            _scrcpyClient.Start(serial, maxSize, fps, bitrate,
+            var scrcpyClient = new ScrcpyClientController(_baseDir);
+            _scrcpyClient = scrcpyClient;
+            scrcpyClient.Exited += () => Dispatcher.BeginInvoke(new Action(() => _ = HandleScrcpyClientExitAsync(scrcpyClient)));
+            scrcpyClient.Start(serial, maxSize, fps, bitrate,
                 stayAwake: true, alwaysOnTop: AlwaysOnTopCheck.IsChecked == true,
                 windowTitle: "PhoneLink Screen", lowLatency: GameModeCheck.IsChecked == true,
                 audioEnabled: AudioCheck.IsChecked == true);
@@ -495,6 +497,13 @@ public MainWindow()
             await StopStreamAsync();
             SetConnectionStatus("Не удалось запустить Windows-клиент scrcpy: " + ex.Message);
         }
+    }
+
+    private async Task HandleScrcpyClientExitAsync(ScrcpyClientController client)
+    {
+        if (!ReferenceEquals(_scrcpyClient, client)) return;
+        await StopStreamAsync();
+        SetConnectionStatus("Клиент scrcpy завершил трансляцию.");
     }
 
     private void SaveDiagnostics_Click(object sender, RoutedEventArgs e)
