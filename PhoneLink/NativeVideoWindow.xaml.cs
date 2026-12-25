@@ -198,30 +198,23 @@ public partial class NativeVideoWindow : Window
                 // Keep the original scrcpy child visible and controllable if WGC/GPU
                 // capture is unavailable on this Windows/driver combination.
             }
-            SetParent(hwnd, _d3dPanel.Handle);
-            var style = GetWindowLongPtr(hwnd, -16).ToInt64();
-            style = (style & ~0x80000000L & ~0x00C00000L & ~0x00040000L) | 0x40000000L | 0x10000000L;
-            SetWindowLongPtr(hwnd, -16, new IntPtr(style));
+            // Keep scrcpy as a top-level window for the entire WGC session.
+            // Reparenting an HWND after creating GraphicsCaptureItem can terminate
+            // capture on Windows: often the first frame arrives, then the stream
+            // stops. The scrcpy window remains alive and is placed at the bottom
+            // of the desktop Z-order; PhoneLink displays the continuously captured
+            // texture in its own D3D11 overlay.
             ResizeExternalWindow();
             ShowWindow(hwnd, 5);
-
-            // scrcpy owns a native child HWND. WinForms BringToFront alone does not
-            // reliably place a managed sibling panel above that native window on all
-            // Windows versions. If scrcpy stays above the overlay, users see the
-            // unfiltered image even though WGC and the saturation shader are running.
-            // Put scrcpy at the bottom of the child Z-order, then raise the D3D overlay.
-            if (_captureOverlayPanel != null)
+            SetWindowPos(hwnd, new IntPtr(1), 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010); // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            _captureOverlayPanel?.BringToFront();
+            DiagnosticLog.Event("scrcpy_wgc_top_level_capture_kept", new
             {
-                SetWindowPos(hwnd, new IntPtr(1), 0, 0, 0, 0,
-                    0x0001 | 0x0002 | 0x0010); // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-                _captureOverlayPanel.BringToFront();
-                DiagnosticLog.Event("scrcpy_saturation_overlay_zorder_applied", new
-                {
-                    scrcpyHwnd = hwnd.ToInt64(),
-                    overlayHwnd = _captureOverlayPanel.Handle.ToInt64()
-                });
-            }
-            DiagnosticLog.Event("scrcpy_window_reparented", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
+                scrcpyHwnd = hwnd.ToInt64(),
+                overlayHwnd = _captureOverlayPanel?.Handle.ToInt64() ?? 0,
+                captureActive = _scrcpyCapture != null
+            });
             return true;
         }
         catch (OperationCanceledException) { throw; }
@@ -235,9 +228,10 @@ public partial class NativeVideoWindow : Window
     private void ResizeExternalWindow()
     {
         if (_externalClientHwnd == IntPtr.Zero || !_d3dPanel.IsHandleCreated) return;
+        // Keep the top-level capture source at its desktop position.
         SetWindowPos(_externalClientHwnd, IntPtr.Zero, 0, 0,
             Math.Max(1, _d3dPanel.ClientSize.Width), Math.Max(1, _d3dPanel.ClientSize.Height),
-            0x0004 | 0x0010 | 0x0020 | 0x0040);
+            0x0002 | 0x0010 | 0x0020 | 0x0040); // SWP_NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
     }
 
     [DllImport("user32.dll", SetLastError = true)]
