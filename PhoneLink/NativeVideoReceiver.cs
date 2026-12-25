@@ -27,8 +27,12 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     private bool _awaitingKeyFrame = true;
     private bool _flushDecoderBeforeNextPacket = true;
     private bool _scrcpyMode;
-    // Allow short decoder warm-up / scheduling spikes without immediately dropping a GOP.
-    private const int MaxQueuedPackets = 12;
+    // Absorb short TCP/worker scheduling bursts. A queue is only considered
+    // stale when its oldest access unit has actually waited, not merely because
+    // several packets arrived in one socket-read burst.
+    private const int MaxQueuedPackets = 24;
+    private const int HardMaxQueuedPackets = 48;
+    private const double MaxQueueAgeBeforeRecoveryMs = 180;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
     private long _decodedFramesTotal;
@@ -140,9 +144,9 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
                 else if (packet.Data is { Length: > 0 } data)
                 {
                     int flags = (packet.IsCodecConfig ? 1 : 0) | (packet.IsKeyFrame ? 2 : 0);
-                    var rented = ArrayPool<byte>.Shared.Rent(data.Length);
-                    Buffer.BlockCopy(data, 0, rented, 0, data.Length);
-                    EnqueueEncodedPacket(flags, packet.PresentationTimeUs, rented, data.Length);
+                    // ScrcpyVideoPacketReader already rents this payload. Transfer
+                    // ownership directly to the decoder queue instead of copying it again.
+                    EnqueueEncodedPacket(flags, packet.PresentationTimeUs, data, packet.PayloadLength);
                 }
                 packet = await reader.ReadPacketAsync(token);
             }
@@ -364,22 +368,41 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             var isKeyFrame = (flags & KeyFrameFlag) != 0;
             if (_decodeQueue.Count >= MaxQueuedPackets)
             {
-                _queueResets++;
-                _discardedPackets += _decodeQueue.Count;
                 var oldestAgeMs = _decodeQueue.Count == 0 ? 0 :
                     (System.Diagnostics.Stopwatch.GetTimestamp() - _decodeQueue.Peek().EnqueuedAt) * 1000.0 /
                     System.Diagnostics.Stopwatch.Frequency;
-                DiagnosticLog.Event("decode_queue_reset", new
+
+                // Packet count alone is not evidence of latency: TCP may deliver a
+                // short burst while the decode worker is being scheduled. Keep
+                // draining that burst, but impose both a hard count and an age bound.
+                if (oldestAgeMs >= MaxQueueAgeBeforeRecoveryMs ||
+                    _decodeQueue.Count >= HardMaxQueuedPackets)
                 {
-                    queuedPackets = _decodeQueue.Count,
-                    discardedTotal = _discardedPackets,
-                    incomingIsKeyFrame = isKeyFrame,
-                    oldestQueuedAgeMs = oldestAgeMs
-                });
-                ClearDecodeQueue();
-                _awaitingKeyFrame = true;
-                _flushDecoderBeforeNextPacket = true;
-                requestKeyFrame = !isKeyFrame;
+                    var queuedBeforeReset = _decodeQueue.Count;
+                    _queueResets++;
+                    _discardedPackets += queuedBeforeReset;
+                    DiagnosticLog.Event("decode_queue_reset", new
+                    {
+                        queuedPackets = queuedBeforeReset,
+                        discardedTotal = _discardedPackets,
+                        incomingIsKeyFrame = isKeyFrame,
+                        oldestQueuedAgeMs = oldestAgeMs,
+                        reason = oldestAgeMs >= MaxQueueAgeBeforeRecoveryMs ? "queue_age_limit" : "hard_packet_limit"
+                    });
+                    ClearDecodeQueue();
+                    _awaitingKeyFrame = true;
+                    _flushDecoderBeforeNextPacket = true;
+                    requestKeyFrame = !isKeyFrame;
+                }
+                else if (_decodeQueue.Count == MaxQueuedPackets)
+                {
+                    DiagnosticLog.Event("decode_queue_burst_tolerated", new
+                    {
+                        queuedPackets = _decodeQueue.Count,
+                        oldestQueuedAgeMs = oldestAgeMs,
+                        hardLimit = HardMaxQueuedPackets
+                    });
+                }
             }
 
             if (_awaitingKeyFrame && !isKeyFrame)
