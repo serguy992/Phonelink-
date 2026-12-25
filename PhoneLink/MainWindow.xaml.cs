@@ -470,6 +470,9 @@ public MainWindow()
             SetConnectionStatus("Запускаем полноценный Windows-клиент scrcpy…");
             var scrcpyClient = new ScrcpyClientController(_baseDir);
             _scrcpyClient = scrcpyClient;
+            var orientationWindow = _videoWindow;
+            scrcpyClient.VideoSizeChanged += (width, height) =>
+                Dispatcher.BeginInvoke(new Action(() => orientationWindow?.SetExternalVideoOrientation(width, height)));
             scrcpyClient.Exited += () => Dispatcher.BeginInvoke(new Action(() => _ = HandleScrcpyClientExitAsync(scrcpyClient)));
             scrcpyClient.Start(serial, maxSize, fps, bitrate,
                 stayAwake: true, alwaysOnTop: AlwaysOnTopCheck.IsChecked == true,
