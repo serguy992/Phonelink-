@@ -117,7 +117,7 @@ public partial class NativeVideoWindow : Window
         };
     }
 
-    public bool AttachExternalWindow(IntPtr hwnd)
+    public async Task<bool> AttachExternalWindowAsync(IntPtr hwnd, CancellationToken cancellationToken)
     {
         if (!_externalClientMode || hwnd == IntPtr.Zero) return false;
         try
@@ -161,6 +161,12 @@ public partial class NativeVideoWindow : Window
                 var captureDevice = _d3dRenderer.CreateWinRtCaptureDevice();
                 _scrcpyCapture = new ScrcpyWindowCapture(hwnd, captureDevice,
                     (texture, width, height) => _d3dRenderer.PresentCapturedBgraTexture(texture, width, height));
+
+                // Confirm WGC has produced a real filtered frame before the HWND is
+                // reparented. This avoids hiding scrcpy behind a blank overlay if
+                // capture initialization is rejected by Windows or the GPU driver.
+                if (!await _scrcpyCapture.WaitForFirstFrameAsync(TimeSpan.FromSeconds(3), cancellationToken))
+                    throw new TimeoutException("Windows Graphics Capture не выдал первый кадр за 3 секунды.");
     
                 DiagnosticLog.Event("scrcpy_window_attached", new
                 {
@@ -169,6 +175,16 @@ public partial class NativeVideoWindow : Window
                     captureHeight = _captureOverlayPanel.ClientSize.Height
                 });
     
+            }
+            catch (OperationCanceledException)
+            {
+                _scrcpyCapture?.Dispose();
+                _scrcpyCapture = null;
+                _captureOverlayPanel?.Dispose();
+                _captureOverlayPanel = null;
+                _d3dRenderer.Dispose();
+                _d3dReady = false;
+                throw;
             }
             catch (Exception captureError)
             {
