@@ -24,7 +24,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
 
     public void Start(string serial, int maxSize, int maxFps, int videoBitRate,
         bool stayAwake = true, bool alwaysOnTop = false,
-        string windowTitle = "PhoneLink", bool lowLatency = false)
+        string windowTitle = "PhoneLink", bool lowLatency = false, bool audioEnabled = true)
     {
         if (IsRunning) throw new InvalidOperationException("Клиент scrcpy уже запущен.");
         if (!File.Exists(_clientPath))
@@ -34,7 +34,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         {
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(_clientPath)!,
-            CreateNoWindow = false
+            CreateNoWindow = true
         };
         void Add(string name, string value) { info.ArgumentList.Add(name); info.ArgumentList.Add(value); }
         Add("--serial", serial);
@@ -42,7 +42,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         Add("--max-fps", maxFps.ToString());
         Add("--video-bit-rate", videoBitRate.ToString());
         Add("--window-title", windowTitle);
-        info.ArgumentList.Add("--no-audio");
+        if (!audioEnabled) info.ArgumentList.Add("--no-audio");
         if (stayAwake) info.ArgumentList.Add("--stay-awake");
         if (alwaysOnTop) info.ArgumentList.Add("--always-on-top");
         if (lowLatency) Add("--video-buffer", "0");
@@ -57,7 +57,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         DiagnosticLog.Event("scrcpy_client_started", new
         {
             version = Version, serial, maxSize, maxFps, videoBitRate,
-            alwaysOnTop, lowLatency, processId = process.Id
+            alwaysOnTop, lowLatency, audioEnabled, processId = process.Id
         });
     }
 
