@@ -446,6 +446,8 @@ public MainWindow()
             DiagnosticLog.Event("connection_start", new { engine = "scrcpy-windows-client", serial });
             SetConnectionStatus("Подготавливаем окно PhoneLink…");
             _activeSerial = serial;
+            _nativeConnectCts = new CancellationTokenSource();
+            var connectToken = _nativeConnectCts.Token;
 
             _videoWindow = new NativeVideoWindow(externalClientMode: true)
             {
@@ -475,7 +477,7 @@ public MainWindow()
                 audioEnabled: AudioCheck.IsChecked == true);
 
             SetConnectionStatus("Ожидаем окно scrcpy…");
-            var clientWindow = await _scrcpyClient.WaitForWindowAsync(TimeSpan.FromSeconds(20));
+            var clientWindow = await _scrcpyClient.WaitForWindowAsync(TimeSpan.FromSeconds(20), connectToken);
             if (clientWindow == IntPtr.Zero)
                 throw new TimeoutException("scrcpy запустился, но его окно не появилось за 20 секунд.");
 
