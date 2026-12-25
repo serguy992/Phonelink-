@@ -51,7 +51,7 @@ object AndroidFileLog {
                 var process: Process? = null
                 try {
                     process = ProcessBuilder(
-                        "logcat", "-v", "threadtime", "--pid=${Process.myPid()}"
+                        "logcat", "-v", "threadtime", "--pid=${android.os.Process.myPid()}"
                     ).redirectErrorStream(true).start()
                     write("INFO", TAG, "App logcat collector started", null)
                     BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
