@@ -40,12 +40,15 @@ public partial class NativeVideoWindow : Window
     private bool _closed;
     private readonly bool _externalClientMode;
     private IntPtr _externalClientHwnd;
+    private WinFormsPanel? _captureOverlayPanel;
+    private ScrcpyWindowCapture? _scrcpyCapture;
     private int _orientationState = -1;
     private bool _autoFullscreen;
     private double _restoreWidth = 900;
     private double _restoreHeight = 650;
     public event Action<string, int, int>? ScreenPointer;
     public event Action<string>? ScreenKey;
+    public bool SaturationFilterActive => _scrcpyCapture != null && _d3dReady;
 
     public Task<IntPtr> WaitForSharedDecodeDeviceAsync(CancellationToken cancellationToken) =>
         _sharedDecodeDeviceReady.Task.WaitAsync(cancellationToken);
@@ -71,7 +74,15 @@ public partial class NativeVideoWindow : Window
         _d3dPanel.HandleCreated += (_, _) => { if (!_externalClientMode) InitializeD3D11(); };
         _d3dPanel.Resize += (_, _) =>
         {
-            if (_externalClientMode) ResizeExternalWindow();
+            if (_externalClientMode)
+            {
+                ResizeExternalWindow();
+                if (_captureOverlayPanel != null)
+                {
+                    _captureOverlayPanel.Bounds = _d3dPanel.ClientRectangle;
+                    if (_d3dReady) _d3dRenderer.Resize(_captureOverlayPanel.ClientSize.Width, _captureOverlayPanel.ClientSize.Height);
+                }
+            }
             else if (_d3dReady) _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
         };
         _d3dPanel.TabStop = true;
@@ -103,8 +114,45 @@ public partial class NativeVideoWindow : Window
             SetWindowLongPtr(hwnd, -16, new IntPtr(style));
             ResizeExternalWindow();
             ShowWindow(hwnd, 5);
-            _d3dPanel.Focus();
-            DiagnosticLog.Event("scrcpy_window_attached", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
+
+            // The original scrcpy child remains responsible for USB/Wi-Fi, decoding,
+            // audio and Android control. WGC samples its composed BGRA surface and a
+            // sibling D3D11 swap-chain window applies the saturation shader.
+            _captureOverlayPanel = new WinFormsPanel
+            {
+                Dock = WinFormsDockStyle.Fill,
+                BackColor = System.Drawing.Color.Black,
+                TabStop = false
+            };
+            _d3dPanel.Controls.Add(_captureOverlayPanel);
+            _captureOverlayPanel.BringToFront();
+            _captureOverlayPanel.HandleCreated += (_, _) => { };
+            _captureOverlayPanel.Resize += (_, _) =>
+            {
+                if (_d3dReady)
+                    _d3dRenderer.Resize(Math.Max(1, _captureOverlayPanel.ClientSize.Width), Math.Max(1, _captureOverlayPanel.ClientSize.Height));
+            };
+            _captureOverlayPanel.MouseDown += CaptureOverlay_MouseDown;
+            _captureOverlayPanel.MouseUp += CaptureOverlay_MouseUp;
+            _captureOverlayPanel.MouseMove += CaptureOverlay_MouseMove;
+            _captureOverlayPanel.MouseWheel += CaptureOverlay_MouseWheel;
+            _ = _captureOverlayPanel.Handle;
+
+            _d3dRenderer.Initialize(_captureOverlayPanel.Handle,
+                Math.Max(1, _captureOverlayPanel.ClientSize.Width),
+                Math.Max(1, _captureOverlayPanel.ClientSize.Height));
+            _d3dRenderer.SetSaturation(SaturationPercent);
+            _d3dReady = true;
+            var captureDevice = _d3dRenderer.CreateWinRtCaptureDevice();
+            _scrcpyCapture = new ScrcpyWindowCapture(hwnd, captureDevice,
+                (texture, width, height) => _d3dRenderer.PresentCapturedBgraTexture(texture, width, height));
+
+            DiagnosticLog.Event("scrcpy_window_attached", new
+            {
+                hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64(),
+                saturationCapture = true, captureWidth = _captureOverlayPanel.ClientSize.Width,
+                captureHeight = _captureOverlayPanel.ClientSize.Height
+            });
             return true;
         }
         catch (Exception ex)
@@ -132,6 +180,95 @@ public partial class NativeVideoWindow : Window
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern int MapWindowPoints(IntPtr from, IntPtr to, ref NativePoint point, uint count);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachState);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hwnd);
+
+    private void FocusScrcpyWindow()
+    {
+        if (_externalClientHwnd == IntPtr.Zero) return;
+        var targetThread = GetWindowThreadProcessId(_externalClientHwnd, out _);
+        var currentThread = GetCurrentThreadId();
+        var attached = targetThread != 0 && targetThread != currentThread &&
+            AttachThreadInput(currentThread, targetThread, true);
+        try { SetFocus(_externalClientHwnd); }
+        finally { if (attached) AttachThreadInput(currentThread, targetThread, false); }
+    }
+
+    private void ForwardOverlayMouse(uint message, int x, int y, IntPtr wParam)
+    {
+        if (_captureOverlayPanel == null || _externalClientHwnd == IntPtr.Zero) return;
+        var point = new NativePoint { X = x, Y = y };
+        MapWindowPoints(_captureOverlayPanel.Handle, _externalClientHwnd, ref point, 1);
+        var packed = (IntPtr)(((point.Y & 0xFFFF) << 16) | (point.X & 0xFFFF));
+        PostMessage(_externalClientHwnd, message, wParam, packed);
+    }
+
+    private void CaptureOverlay_MouseDown(object? sender, WinFormsMouseEventArgs e)
+    {
+        FocusScrcpyWindow();
+        _captureOverlayPanel!.Capture = true;
+        var message = e.Button switch
+        {
+            WinFormsMouseButtons.Left => 0x0201u,
+            WinFormsMouseButtons.Right => 0x0204u,
+            WinFormsMouseButtons.Middle => 0x0207u,
+            _ => 0u
+        };
+        var flags = e.Button switch
+        {
+            WinFormsMouseButtons.Left => 0x0001,
+            WinFormsMouseButtons.Right => 0x0002,
+            WinFormsMouseButtons.Middle => 0x0010,
+            _ => 0
+        };
+        if (message != 0) ForwardOverlayMouse(message, e.X, e.Y, (IntPtr)flags);
+    }
+
+    private void CaptureOverlay_MouseUp(object? sender, WinFormsMouseEventArgs e)
+    {
+        var message = e.Button switch
+        {
+            WinFormsMouseButtons.Left => 0x0202u,
+            WinFormsMouseButtons.Right => 0x0205u,
+            WinFormsMouseButtons.Middle => 0x0208u,
+            _ => 0u
+        };
+        if (message != 0) ForwardOverlayMouse(message, e.X, e.Y, IntPtr.Zero);
+        _captureOverlayPanel!.Capture = false;
+    }
+
+    private void CaptureOverlay_MouseMove(object? sender, WinFormsMouseEventArgs e)
+    {
+        var flags = e.Button switch
+        {
+            WinFormsMouseButtons.Left => 0x0001,
+            WinFormsMouseButtons.Right => 0x0002,
+            WinFormsMouseButtons.Middle => 0x0010,
+            _ => 0
+        };
+        ForwardOverlayMouse(0x0200, e.X, e.Y, (IntPtr)flags);
+    }
+
+    private void CaptureOverlay_MouseWheel(object? sender, WinFormsMouseEventArgs e)
+    {
+        if (_captureOverlayPanel == null || _externalClientHwnd == IntPtr.Zero) return;
+        var screen = _captureOverlayPanel.PointToScreen(new System.Drawing.Point(e.X, e.Y));
+        var packed = (IntPtr)(((screen.Y & 0xFFFF) << 16) | (screen.X & 0xFFFF));
+        PostMessage(_externalClientHwnd, 0x020A, (IntPtr)((e.Delta & 0xFFFF) << 16), packed);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X; public int Y; }
 
     private void InitializeD3D11()
     {
@@ -503,6 +640,10 @@ public partial class NativeVideoWindow : Window
         _bitmap = null;
         _d3dReady = false;
         _sharedDecodeDeviceReady.TrySetResult(IntPtr.Zero);
+        _scrcpyCapture?.Dispose();
+        _scrcpyCapture = null;
+        _captureOverlayPanel?.Dispose();
+        _captureOverlayPanel = null;
         _d3dRenderer.Dispose();
         VideoHost.Child = null;
         base.OnClosed(e);
