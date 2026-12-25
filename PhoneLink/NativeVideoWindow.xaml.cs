@@ -92,9 +92,10 @@ public partial class NativeVideoWindow : Window
 
     public bool AttachExternalWindow(IntPtr hwnd)
     {
-        if (!_externalClientMode || hwnd == IntPtr.Zero || !_d3dPanel.IsHandleCreated) return false;
+        if (!_externalClientMode || hwnd == IntPtr.Zero) return false;
         try
         {
+            if (!_d3dPanel.IsHandleCreated) _ = _d3dPanel.Handle;
             _externalClientHwnd = hwnd;
             SetParent(hwnd, _d3dPanel.Handle);
             var style = GetWindowLongPtr(hwnd, -16).ToInt64();
