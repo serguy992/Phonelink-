@@ -85,7 +85,7 @@
                         </DockPanel>
                         <Slider x:Name="SaturationSlider" Minimum="0" Maximum="200" Value="100" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SaturationSlider_ValueChanged"/>
                         <TextBlock Text="Значение насыщенности сохраняется. Применение фильтра непосредственно к изображению scrcpy ещё подключается." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,4,0,0"/>
-                        <CheckBox x:Name="AudioCheck" Content="Передавать звук телефона (в разработке)" IsChecked="True" IsEnabled="False" Margin="0,14,0,0"/>
+                        <CheckBox x:Name="AudioCheck" Content="Передавать звук телефона" IsChecked="True" Margin="0,14,0,0"/>
                         <CheckBox x:Name="ScreenOffCheck" Content="Выключать экран телефона при трансляции" Margin="0,8,0,0"/>
                         <CheckBox x:Name="AlwaysOnTopCheck" Content="Окно телефона поверх остальных программ" Margin="0,8,0,0" Checked="WindowOption_Changed" Unchecked="WindowOption_Changed"/>
                         <TextBlock Text="При выключении экрана телефон продолжает работать; нагрев зависит от нагрузки и зарядки." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,6,0,0"/>
@@ -96,10 +96,10 @@
                     <StackPanel>
                         <TextBlock Text="ИГРОВОЕ УПРАВЛЕНИЕ" FontSize="12" FontWeight="Bold" Foreground="#9EABC0" Margin="0,0,0,10"/>
                         <CheckBox x:Name="GameModeCheck" Content="Включить игровой режим" Margin="0,0,0,8" Checked="GameModeCheck_Changed" Unchecked="GameModeCheck_Changed"/>
-                        <TextBlock Text="Максимум плавности на слабом ПК: 1024 px, 60 FPS, 8 Мбит/с, буфер видео 0 мс. Это может уменьшить задержку; мелкие детали могут выглядеть менее чётко. Это снижает нагрузку и задержку; мелкие детали могут выглядеть менее чётко. Звук и остальные переключатели сохраняются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
+                        <TextBlock Text="Максимум плавности на слабом ПК: 1024 px, 60 FPS, 8 Мбит/с, буфер видео 0 мс. Это может уменьшить задержку; мелкие детали могут выглядеть менее чётко. Звук и остальные переключатели сохраняются." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,0,0,10"/>
                         <CheckBox x:Name="GamepadCheck" Content="Передавать геймпад компьютера на Android (UHID, в разработке)" IsEnabled="False" Margin="0,0,0,8"/>
                         <TextBlock Text="Подключите геймпад к компьютеру до запуска трансляции. Phone Link передаст его кнопки и стики телефону как физический контроллер. Совместимость зависит от версии Android и игры." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11"/>
-                        <TextBlock Text="Управление мышью: нажатие, удержание и перетаскивание. Клавиатура ПК: буквы, цифры, Enter, Backspace, стрелки и системные клавиши. Звук и геймпад пока не подключены к текущему серверному режиму." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,7,0,0"/>
+                        <TextBlock Text="Управление мышью: нажатие, удержание и перетаскивание. Клавиатура ПК: буквы, цифры, Enter, Backspace, стрелки и системные клавиши. Звук передаётся через scrcpy; передача геймпада UHID пока не подключена." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,7,0,0"/>
                     </StackPanel>
                 </Border>
 
