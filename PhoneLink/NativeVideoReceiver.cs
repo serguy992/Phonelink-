@@ -25,6 +25,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     // Keep every distinct part and submit them together before an IDR; a single byte[] loses one of them.
     private readonly List<byte[]> _codecConfigParts = new();
     private bool _awaitingKeyFrame = true;
+    private bool _scrcpyMode;
     private const int MaxQueuedPackets = 6;
     private long _queueResets, _discardedPackets;
     private int _queueHighWater;
@@ -41,6 +42,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
     public async Task StartScrcpyAsync(string host, int port, IntPtr sharedD3dDevice, CancellationToken cancellationToken = default)
     {
         await StopAsync();
+        _scrcpyMode = true;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
@@ -83,7 +85,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
             }
 
             _decodeTask = Task.Run(() => DecodeQueuedPacketsAsync(_decoder, _stop.Token));
-            _receiveTask = ReceiveScrcpyPacketsAsync(reader, session, _stop.Token);
+            _receiveTask = ReceiveScrcpyPacketsAsync(reader, _stop.Token);
             DiagnosticLog.Event("scrcpy_receiver_connected", new
             {
                 deviceName, codecId = $"0x{codecId.GetValueOrDefault():X8}",
@@ -98,7 +100,7 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
         }
     }
 
-    private async Task ReceiveScrcpyPacketsAsync(ScrcpyVideoPacketReader reader, ScrcpyVideoPacket firstSession, CancellationToken token)
+    private async Task ReceiveScrcpyPacketsAsync(ScrcpyVideoPacketReader reader, CancellationToken token)
     {
         try
         {
@@ -403,6 +405,8 @@ public sealed class NativeVideoReceiver : IAsyncDisposable
 
     private async Task RequestKeyFrameAsync()
     {
+        // The legacy PLNR command belongs to the PhoneLink companion protocol; scrcpy uses its own control channel.
+        if (_scrcpyMode) return;
         await _controlWriteLock.WaitAsync();
         try
         {
