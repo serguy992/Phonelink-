@@ -48,7 +48,23 @@ public partial class NativeVideoWindow : Window
     private double _restoreHeight = 650;
     public event Action<string, int, int>? ScreenPointer;
     public event Action<string>? ScreenKey;
-    public bool SaturationFilterActive => _scrcpyCapture != null && _d3dReady;
+    public bool SaturationCaptureStarting => _scrcpyCapture != null && _d3dReady;
+    public bool SaturationFilterActive => _scrcpyCapture?.HasReceivedFrame == true && _d3dReady;
+
+    public Task<bool> WaitForSaturationFrameAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        _scrcpyCapture?.WaitForFirstFrameAsync(timeout, cancellationToken) ?? Task.FromResult(false);
+
+    public void DisableSaturationOverlay()
+    {
+        _scrcpyCapture?.Dispose();
+        _scrcpyCapture = null;
+        _captureOverlayPanel?.Dispose();
+        _captureOverlayPanel = null;
+        _d3dRenderer.Dispose();
+        _d3dReady = false;
+        if (_externalClientHwnd != IntPtr.Zero) ShowWindow(_externalClientHwnd, 5);
+        DiagnosticLog.Event("scrcpy_gpu_capture_fallback_to_direct_window");
+    }
 
     public Task<IntPtr> WaitForSharedDecodeDeviceAsync(CancellationToken cancellationToken) =>
         _sharedDecodeDeviceReady.Task.WaitAsync(cancellationToken);
