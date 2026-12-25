@@ -469,7 +469,8 @@ public MainWindow()
             _scrcpyClient = new ScrcpyClientController(_baseDir);
             _scrcpyClient.Start(serial, maxSize, fps, bitrate,
                 stayAwake: true, alwaysOnTop: AlwaysOnTopCheck.IsChecked == true,
-                windowTitle: "PhoneLink Screen", lowLatency: GameModeCheck.IsChecked == true);
+                windowTitle: "PhoneLink Screen", lowLatency: GameModeCheck.IsChecked == true,
+                audioEnabled: AudioCheck.IsChecked == true);
 
             SetConnectionStatus("Ожидаем окно scrcpy…");
             var clientWindow = await _scrcpyClient.WaitForWindowAsync(TimeSpan.FromSeconds(20));
