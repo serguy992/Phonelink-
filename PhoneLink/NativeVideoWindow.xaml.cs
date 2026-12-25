@@ -1,4 +1,5 @@
 using System.Threading;
+using System.Runtime.InteropServices;
 using System.Buffers;
 using System.Windows;
 using System.Windows.Media;
@@ -37,6 +38,8 @@ public partial class NativeVideoWindow : Window
     private WpfPoint? _gestureStart;
     private int _saturationPercent = 100;
     private bool _closed;
+    private readonly bool _externalClientMode;
+    private IntPtr _externalClientHwnd;
     private int _orientationState = -1;
     private bool _autoFullscreen;
     private double _restoreWidth = 900;
@@ -58,15 +61,18 @@ public partial class NativeVideoWindow : Window
         }
     }
 
-    public NativeVideoWindow()
+    public NativeVideoWindow(bool externalClientMode = false)
     {
+        _externalClientMode = externalClientMode;
         InitializeComponent();
         VideoHost.Child = _d3dPanel;
-        VideoHost.Loaded += (_, _) => InitializeD3D11();
-        _d3dPanel.HandleCreated += (_, _) => InitializeD3D11();
+        if (_externalClientMode) { VideoImage.Visibility = Visibility.Collapsed; EmptyLabel.Visibility = Visibility.Collapsed; }
+        VideoHost.Loaded += (_, _) => { if (!_externalClientMode) InitializeD3D11(); };
+        _d3dPanel.HandleCreated += (_, _) => { if (!_externalClientMode) InitializeD3D11(); };
         _d3dPanel.Resize += (_, _) =>
         {
-            if (_d3dReady) _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
+            if (_externalClientMode) ResizeExternalWindow();
+            else if (_d3dReady) _d3dRenderer.Resize(_d3dPanel.ClientSize.Width, _d3dPanel.ClientSize.Height);
         };
         _d3dPanel.TabStop = true;
         _d3dPanel.KeyDown += D3DPanel_KeyDown;
@@ -83,6 +89,48 @@ public partial class NativeVideoWindow : Window
             }
         };
     }
+
+    public bool AttachExternalWindow(IntPtr hwnd)
+    {
+        if (!_externalClientMode || hwnd == IntPtr.Zero || !_d3dPanel.IsHandleCreated) return false;
+        try
+        {
+            _externalClientHwnd = hwnd;
+            SetParent(hwnd, _d3dPanel.Handle);
+            var style = GetWindowLongPtr(hwnd, -16).ToInt64();
+            style = (style & ~0x80000000L & ~0x00C00000L & ~0x00040000L) | 0x40000000L | 0x10000000L;
+            SetWindowLongPtr(hwnd, -16, new IntPtr(style));
+            ResizeExternalWindow();
+            ShowWindow(hwnd, 5);
+            _d3dPanel.Focus();
+            DiagnosticLog.Event("scrcpy_window_attached", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Event("scrcpy_window_attach_error", new { error = ex.ToString() });
+            return false;
+        }
+    }
+
+    private void ResizeExternalWindow()
+    {
+        if (_externalClientHwnd == IntPtr.Zero || !_d3dPanel.IsHandleCreated) return;
+        SetWindowPos(_externalClientHwnd, IntPtr.Zero, 0, 0,
+            Math.Max(1, _d3dPanel.ClientSize.Width), Math.Max(1, _d3dPanel.ClientSize.Height),
+            0x0004 | 0x0010 | 0x0020 | 0x0040);
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetParent(IntPtr child, IntPtr newParent);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hwnd, int command);
 
     private void InitializeD3D11()
     {
