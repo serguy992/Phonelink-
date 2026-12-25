@@ -210,13 +210,25 @@ public sealed unsafe class NativeH264Decoder : IDisposable
 
     private static AVPixelFormat SelectHardwareFormat(AVCodecContext* context, AVPixelFormat* formats)
     {
-        for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
-            if (*format == _requestedHardwarePixelFormat) return *format;
-
-        // FFmpeg lists its preferred software format last; use it if D3D11VA is rejected.
+        var offered = new List<int>();
         var selected = AVPixelFormat.AV_PIX_FMT_NONE;
         for (var format = formats; *format != AVPixelFormat.AV_PIX_FMT_NONE; format++)
-            selected = *format;
+        {
+            offered.Add((int)*format);
+            if (*format == _requestedHardwarePixelFormat)
+                selected = *format;
+        }
+
+        if (selected == AVPixelFormat.AV_PIX_FMT_NONE && offered.Count > 0)
+            selected = (AVPixelFormat)offered[^1];
+
+        DiagnosticLog.Event("h264_get_format_selection", new
+        {
+            requestedHardwarePixelFormat = (int)_requestedHardwarePixelFormat,
+            offeredPixelFormats = offered,
+            selectedPixelFormat = (int)selected,
+            hardwareSelected = selected == _requestedHardwarePixelFormat
+        });
         return selected;
     }
 
