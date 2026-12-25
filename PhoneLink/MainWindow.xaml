@@ -83,8 +83,8 @@
                             <TextBlock Text="Насыщенность цветов" VerticalAlignment="Center"/>
                             <TextBlock x:Name="SaturationValue" Text="100%" DockPanel.Dock="Right" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <Slider x:Name="SaturationSlider" Minimum="0" Maximum="200" Value="100" TickFrequency="10" IsSnapToTickEnabled="True" IsEnabled="False" ValueChanged="SaturationSlider_ValueChanged"/>
-                        <TextBlock Text="Ползунок временно отключён: графический фильтр насыщенности для рендерера scrcpy ещё не подключён. Сохранённое значение будет восстановлено после его добавления." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,4,0,0"/>
+                        <Slider x:Name="SaturationSlider" Minimum="0" Maximum="200" Value="100" TickFrequency="10" IsSnapToTickEnabled="True" IsEnabled="True" ValueChanged="SaturationSlider_ValueChanged"/>
+                        <TextBlock Text="Насыщенность обрабатывается на видеокарте. 100% — исходные цвета; 0% — чёрно-белое изображение; 200% — усиленная насыщенность." TextWrapping="Wrap" Foreground="#AAB2C0" FontSize="11" Margin="0,4,0,0"/>
                         <CheckBox x:Name="AudioCheck" Content="Передавать звук телефона" IsChecked="True" Margin="0,14,0,0"/>
                         <CheckBox x:Name="ScreenOffCheck" Content="Выключать экран телефона при трансляции" Margin="0,8,0,0"/>
                         <CheckBox x:Name="AlwaysOnTopCheck" Content="Окно телефона поверх остальных программ" Margin="0,8,0,0" Checked="WindowOption_Changed" Unchecked="WindowOption_Changed"/>

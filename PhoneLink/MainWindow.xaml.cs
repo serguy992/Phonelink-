@@ -482,10 +482,14 @@ public MainWindow()
             if (clientWindow == IntPtr.Zero)
                 throw new TimeoutException("scrcpy запустился, но его окно не появилось за 20 секунд.");
 
-            if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
+            if (_videoWindow == null || !await _videoWindow.AttachExternalWindowAsync(clientWindow, connectToken))
                 throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
-            SetConnectionStatus("scrcpy управляет видео, мышью и клавиатурой. Цветовой GPU-фильтр ещё подключается; сохранённое значение насыщенности пока не применяется к окну scrcpy.");
+            SaturationSlider.IsEnabled = _videoWindow.SaturationFilterActive;
+            if (_videoWindow.SaturationFilterActive)
+                SetConnectionStatus("scrcpy управляет трансляцией и Android. GPU-фильтр насыщенности активен.");
+            else
+                SetConnectionStatus("Трансляция scrcpy запущена, но GPU-фильтр насыщенности не запустился. Видео работает напрямую через scrcpy.");
             DiagnosticLog.Event("scrcpy_client_embedded", new { serial, maxSize, fps, bitrate, window = clientWindow.ToInt64() });
             SaveSettings();
         }
@@ -590,6 +594,7 @@ public MainWindow()
             _videoWindow = null;
             if (window != null && window.IsVisible)
                 await Dispatcher.InvokeAsync(() => window.Close());
+            if (SaturationSlider != null) SaturationSlider.IsEnabled = true;
             _activeSerial = null;
             DiagnosticLog.Stop("stream_stopped");
 
