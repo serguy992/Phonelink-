@@ -204,7 +204,23 @@ public partial class NativeVideoWindow : Window
             SetWindowLongPtr(hwnd, -16, new IntPtr(style));
             ResizeExternalWindow();
             ShowWindow(hwnd, 5);
-            _captureOverlayPanel?.BringToFront();
+
+            // scrcpy owns a native child HWND. WinForms BringToFront alone does not
+            // reliably place a managed sibling panel above that native window on all
+            // Windows versions. If scrcpy stays above the overlay, users see the
+            // unfiltered image even though WGC and the saturation shader are running.
+            // Put scrcpy at the bottom of the child Z-order, then raise the D3D overlay.
+            if (_captureOverlayPanel != null)
+            {
+                SetWindowPos(hwnd, new IntPtr(1), 0, 0, 0, 0,
+                    0x0001 | 0x0002 | 0x0010); // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                _captureOverlayPanel.BringToFront();
+                DiagnosticLog.Event("scrcpy_saturation_overlay_zorder_applied", new
+                {
+                    scrcpyHwnd = hwnd.ToInt64(),
+                    overlayHwnd = _captureOverlayPanel.Handle.ToInt64()
+                });
+            }
             DiagnosticLog.Event("scrcpy_window_reparented", new { hwnd = hwnd.ToInt64(), panel = _d3dPanel.Handle.ToInt64() });
             return true;
         }
