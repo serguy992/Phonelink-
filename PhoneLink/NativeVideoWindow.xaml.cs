@@ -165,7 +165,6 @@ public partial class NativeVideoWindow : Window
                 _d3dReady = false;
                 // Keep the original scrcpy child visible and controllable if WGC/GPU
                 // capture is unavailable on this Windows/driver combination.
-                return true;
             }
             SetParent(hwnd, _d3dPanel.Handle);
             var style = GetWindowLongPtr(hwnd, -16).ToInt64();
