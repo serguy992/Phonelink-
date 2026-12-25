@@ -96,6 +96,16 @@ jobs:
           $ffmpegUrl = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip'
           Invoke-WebRequest -Headers @{ 'User-Agent' = 'PhoneLink-build' } -Uri $ffmpegUrl -OutFile ffmpeg-shared.zip
           Expand-Archive ffmpeg-shared.zip -DestinationPath ffmpeg-unpacked
+      - name: Bundle official scrcpy Windows client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-win64-v5.2.zip' -OutFile scrcpy-win64.zip
+          Expand-Archive scrcpy-win64.zip -DestinationPath scrcpy-unpacked
+          $scrcpyRoot = Get-ChildItem 'scrcpy-unpacked' -Directory | Select-Object -First 1
+          if (-not $scrcpyRoot -or -not (Test-Path (Join-Path $scrcpyRoot.FullName 'scrcpy.exe'))) { throw 'Official scrcpy Windows client archive is incomplete.' }
+          New-Item -ItemType Directory -Force -Path 'publish/scrcpy' | Out-Null
+          Copy-Item (Join-Path $scrcpyRoot.FullName '*') 'publish/scrcpy/' -Recurse -Force
       - name: Publish PhoneLink
         run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
       - name: Bundle FFmpeg native libraries
