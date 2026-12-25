@@ -47,7 +47,6 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         Add("--window-title", windowTitle);
         if (!audioEnabled) info.ArgumentList.Add("--no-audio");
         if (stayAwake) info.ArgumentList.Add("--stay-awake");
-        if (alwaysOnTop) info.ArgumentList.Add("--always-on-top");
         if (lowLatency) Add("--video-buffer", "0");
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
