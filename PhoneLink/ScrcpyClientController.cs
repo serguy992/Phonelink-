@@ -44,11 +44,17 @@ public sealed class ScrcpyClientController : IAsyncDisposable
         Add("--max-size", maxSize.ToString());
         Add("--max-fps", maxFps.ToString());
         Add("--video-bit-rate", videoBitRate.ToString());
+        // Keep decode and presentation on the GPU where the Windows driver supports it.
+        // "auto" falls back safely to software decoding on older/unsupported adapters.
+        Add("--hwdec", "auto");
+        Add("--render-driver", "direct3d11");
+        // scrcpy defaults to zero video buffering; pass it explicitly so later
+        // profile changes cannot accidentally trade latency for stale frames.
+        Add("--video-buffer", "0");
         Add("--window-title", windowTitle);
         if (!audioEnabled) info.ArgumentList.Add("--no-audio");
         if (gamepadEnabled) Add("--gamepad", "uhid");
         if (stayAwake) info.ArgumentList.Add("--stay-awake");
-        if (lowLatency) Add("--video-buffer", "0");
 
         var process = new Process { StartInfo = info, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) DiagnosticLog.Event("scrcpy_client_stdout", new { line = e.Data }); };
