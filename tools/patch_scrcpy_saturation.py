@@ -30,7 +30,7 @@ h = once(
 c = once(
     c,
     "#include <assert.h>\n#include <string.h>\n",
-    "#include <assert.h>\n#include <stdlib.h>\n#include <string.h>\n",
+    "#include <assert.h>\n#include <libavutil/pixdesc.h>\n#include <stdlib.h>\n#include <string.h>\n",
     "standard includes",
 )
 
