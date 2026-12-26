@@ -123,7 +123,7 @@ c = once(
 c = once(
     c,
     "    screen->disconnected = false;\n    screen->disconnect_started = false;\n",
-    "    screen->disconnected = false;\n    screen->disconnect_started = false;\n    screen->saturation_file = NULL;\n    screen->saturation_last_check = 0;\n    screen->saturation = 100;\n    screen->saturation_unsupported_logged = false;\n    const char *saturation_file = getenv(\"PHONELINK_SATURATION_FILE\");\n"
+    "    screen->disconnected = false;\n    screen->disconnect_started = false;\n    screen->saturation_file = NULL;\n    screen->saturation_last_check = 0;\n    screen->saturation = 100;\n    screen->saturation_unsupported_logged = false;\n    const char *saturation_file = SDL_getenv(\"PHONELINK_SATURATION_FILE\");\n"
     "    if (saturation_file && *saturation_file) {\n"
     "        screen->saturation_file = SDL_strdup(saturation_file);\n"
     "        if (!screen->saturation_file) {\n"
