@@ -65,9 +65,41 @@ jobs:
           path: PhoneLink.Android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
+  build-scrcpy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Windows cross-build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev cmake meson ninja-build pkg-config nasm yasm autoconf automake libtool gettext wget curl unzip zip python3 git
+          # Meson's scrcpy Win64 cross file expects this target-prefixed executable.
+          # scrcpy's build script sets PKG_CONFIG_LIBDIR to the MinGW dependency prefix.
+          sudo ln -sf "$(command -v pkg-config)" /usr/local/bin/x86_64-w64-mingw32-pkg-config
+      - name: Fetch scrcpy 5.2 source
+        run: git clone --depth 1 --branch v5.2 https://github.com/Genymobile/scrcpy.git scrcpy-src
+      - name: Apply PhoneLink native saturation stage
+        run: python3 tools/patch_scrcpy_saturation.py scrcpy-src
+      - name: Disable optional dav1d dependency in cross-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          # PhoneLink mirrors H.264; the optional AV1 dav1d library is not needed.
+          # Avoid failing FFmpeg cross-configuration when the optional MinGW dav1d pkg-config file is absent.
+          sed -i '/--enable-libdav1d/d; /--enable-decoder=libdav1d/d; /--enable-zlib/d' scrcpy-src/app/deps/ffmpeg.sh
+      - name: Build custom scrcpy Windows client
+        run: |
+          cd scrcpy-src
+          release/build_windows.sh 64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scrcpy-custom-win64
+          path: scrcpy-src/release/work/build-win64/dist/**
+          if-no-files-found: error
+
   build-windows:
     runs-on: windows-latest
-    needs: build-android
+    needs: [build-android, build-scrcpy]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -98,18 +130,15 @@ jobs:
           Expand-Archive ffmpeg-shared.zip -DestinationPath ffmpeg-unpacked
       - name: Publish PhoneLink
         run: dotnet publish PhoneLink/PhoneLink.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
-      - name: Bundle official scrcpy Windows client
+      - uses: actions/download-artifact@v4
+        with:
+          name: scrcpy-custom-win64
+          path: publish/scrcpy
+      - name: Verify custom scrcpy bundle
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest 'https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-win64-v5.2.zip' -OutFile scrcpy-win64.zip
-          $scrcpyHash = (Get-FileHash scrcpy-win64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($scrcpyHash -ne 'f5f70ed1f7fa09577f1b6d79743623bfd52f325c5e4d3c37eec6771d8234e0fa') { throw ('scrcpy archive SHA256 mismatch: ' + $scrcpyHash) }
-          Expand-Archive scrcpy-win64.zip -DestinationPath scrcpy-unpacked
-          $scrcpyRoot = Get-ChildItem 'scrcpy-unpacked' -Directory | Select-Object -First 1
-          if (-not $scrcpyRoot -or -not (Test-Path (Join-Path $scrcpyRoot.FullName 'scrcpy.exe'))) { throw 'Official scrcpy Windows client archive is incomplete.' }
-          New-Item -ItemType Directory -Force -Path 'publish/scrcpy' | Out-Null
-          Copy-Item (Join-Path $scrcpyRoot.FullName '*') 'publish/scrcpy/' -Recurse -Force
+          if (-not (Test-Path 'publish/scrcpy/scrcpy.exe')) { throw 'Custom PhoneLink scrcpy client was not built.' }
+          Copy-Item 'PhoneLink/scrcpy-server.jar' 'publish/scrcpy/scrcpy-server.jar' -Force
       - name: Bundle FFmpeg native libraries
         shell: pwsh
         run: |
