@@ -10,6 +10,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
 {
     public const string Version = "5.2";
     private readonly string _clientPath;
+    private readonly string _saturationPath;
     private Process? _process;
     private readonly object _gate = new();
     public event Action? Exited;
@@ -18,6 +19,8 @@ public sealed class ScrcpyClientController : IAsyncDisposable
     public ScrcpyClientController(string baseDirectory)
     {
         _clientPath = Path.Combine(baseDirectory, "scrcpy", "scrcpy.exe");
+        _saturationPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhoneLink", "saturation.cfg");
+        SetSaturation(100);
     }
 
     public bool IsRunning
@@ -27,7 +30,7 @@ public sealed class ScrcpyClientController : IAsyncDisposable
 
     public void Start(string serial, int maxSize, int maxFps, int videoBitRate,
         bool stayAwake = true, bool alwaysOnTop = false,
-        string windowTitle = "PhoneLink", bool lowLatency = false, bool audioEnabled = true, bool gamepadEnabled = false)
+        string windowTitle = "PhoneLink", bool lowLatency = false, bool audioEnabled = true, bool gamepadEnabled = false, int saturationPercent = 100)
     {
         if (IsRunning) throw new InvalidOperationException("Клиент scrcpy уже запущен.");
         if (!File.Exists(_clientPath))
@@ -42,6 +45,11 @@ public sealed class ScrcpyClientController : IAsyncDisposable
             RedirectStandardError = true
         };
         void Add(string name, string value) { info.ArgumentList.Add(name); info.ArgumentList.Add(value); }
+        SetSaturation(saturationPercent);
+        info.Environment["PHONELINK_SATURATION_FILE"] = _saturationPath;
+        // Saturation is applied to decoded YUV frames in scrcpy before SDL uploads them.
+        // Use the software frame path so the chroma planes are writable and deterministic.
+        Add("--hwdec", "disabled");
         Add("--serial", serial);
         Add("--max-size", maxSize.ToString());
         Add("--max-fps", maxFps.ToString());
@@ -83,6 +91,24 @@ public sealed class ScrcpyClientController : IAsyncDisposable
             version = Version, serial, maxSize, maxFps, videoBitRate,
             alwaysOnTop, lowLatency, audioEnabled, gamepadEnabled, processId = process.Id
         });
+    }
+
+    public void SetSaturation(int percent)
+    {
+        var clamped = Math.Clamp(percent, 0, 200);
+        try
+        {
+            var directory = Path.GetDirectoryName(_saturationPath)!;
+            Directory.CreateDirectory(directory);
+            var temporary = _saturationPath + ".tmp";
+            File.WriteAllText(temporary, clamped.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(temporary, _saturationPath, overwrite: true);
+            DiagnosticLog.Event("scrcpy_saturation_changed", new { percent = clamped });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Event("scrcpy_saturation_write_error", new { error = ex.Message });
+        }
     }
 
     public async Task<IntPtr> WaitForWindowAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
