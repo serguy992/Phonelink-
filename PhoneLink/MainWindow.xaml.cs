@@ -478,7 +478,8 @@ public MainWindow()
                 stayAwake: true, alwaysOnTop: AlwaysOnTopCheck.IsChecked == true,
                 windowTitle: "PhoneLink Screen", lowLatency: GameModeCheck.IsChecked == true,
                 audioEnabled: AudioCheck.IsChecked == true,
-                gamepadEnabled: GamepadCheck.IsChecked == true);
+                gamepadEnabled: GamepadCheck.IsChecked == true,
+                saturationPercent: (int)Math.Round(SaturationSlider.Value));
 
             SetConnectionStatus("Ожидаем окно scrcpy…");
             var clientWindow = await _scrcpyClient.WaitForWindowAsync(TimeSpan.FromSeconds(20), connectToken);
@@ -488,7 +489,7 @@ public MainWindow()
             if (_videoWindow == null || !_videoWindow.AttachExternalWindow(clientWindow))
                 throw new InvalidOperationException("Не удалось встроить окно scrcpy в PhoneLink.");
 
-            SetConnectionStatus("scrcpy управляет видео, мышью и клавиатурой. Цветовой GPU-фильтр ещё подключается; сохранённое значение насыщенности пока не применяется к окну scrcpy.");
+            SetConnectionStatus($"scrcpy управляет видео, мышью и клавиатурой. Насыщенность применяется к видеокадрам: {SaturationSlider.Value:0}%.");
             DiagnosticLog.Event("scrcpy_client_embedded", new { serial, maxSize, fps, bitrate, window = clientWindow.ToInt64() });
             SaveSettings();
         }
@@ -707,7 +708,7 @@ public MainWindow()
     private void SaturationSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (SaturationValue != null) SaturationValue.Text = $"{e.NewValue:0}%";
-        if (_videoWindow != null) _videoWindow.SaturationPercent = (int)Math.Round(e.NewValue);
+        _scrcpyClient?.SetSaturation((int)Math.Round(e.NewValue));
         if (!_loadingSettings) SaveSettings();
     }
 
