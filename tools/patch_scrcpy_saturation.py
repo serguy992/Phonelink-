@@ -30,7 +30,7 @@ h = once(
 c = once(
     c,
     "#include <assert.h>\n#include <string.h>\n",
-    "#include <assert.h>\n#include <libavutil/pixdesc.h>\n#include <stdlib.h>\n#include <string.h>\n",
+    "#include <assert.h>\n#include <libavutil/pixdesc.h>\n#include <stddef.h>\n#include <stdlib.h>\n#include <string.h>\n",
     "standard includes",
 )
 
@@ -49,8 +49,7 @@ sc_screen_update_saturation(struct sc_screen *screen) {
     }
     screen->saturation_last_check = now;
 
-    size_t size;
-    char *contents = SDL_LoadFile(screen->saturation_file, &size);
+    char *contents = SDL_LoadFile(screen->saturation_file, NULL);
     if (!contents) {
         return;
     }
@@ -80,20 +79,20 @@ sc_screen_apply_saturation(struct sc_screen *screen, AVFrame *frame) {
                  av_get_pix_fmt_name(frame->format));
             screen->saturation_unsupported_logged = true;
         }
-        return false;
+        return true;
     }
 
     int r = av_frame_make_writable(frame);
     if (r < 0) {
         LOGW("Could not make decoded frame writable for saturation: %d", r);
-        return false;
+        return true;
     }
 
     unsigned chroma_width = (frame->width + 1) / 2;
     unsigned chroma_height = (frame->height + 1) / 2;
     for (unsigned plane = 1; plane <= 2; ++plane) {
         for (unsigned y = 0; y < chroma_height; ++y) {
-            uint8_t *row = frame->data[plane] + y * frame->linesize[plane];
+            uint8_t *row = frame->data[plane] + (ptrdiff_t) y * frame->linesize[plane];
             for (unsigned x = 0; x < chroma_width; ++x) {
                 int delta = (int) row[x] - 128;
                 int scaled = delta * saturation;
