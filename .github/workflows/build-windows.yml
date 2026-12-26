@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           # PhoneLink mirrors H.264; the optional AV1 dav1d library is not needed.
           # Avoid failing FFmpeg cross-configuration when the optional MinGW dav1d pkg-config file is absent.
-          sed -i '/--enable-libdav1d/d; /--enable-decoder=libdav1d/d' scrcpy-src/app/deps/ffmpeg.sh
+          sed -i '/--enable-libdav1d/d; /--enable-decoder=libdav1d/d; /--enable-zlib/d' scrcpy-src/app/deps/ffmpeg.sh
       - name: Build custom scrcpy Windows client
         run: |
           cd scrcpy-src
